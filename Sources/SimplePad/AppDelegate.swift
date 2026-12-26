@@ -21,6 +21,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
+    /// AppKit reviews documents only when some are edited, so a quit without edits is handled here.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !MainWindow.shared.isQuitting {
+            for document in MainWindow.shared.documents { _ = document.saveDraftNow() }
+            MainWindow.shared.saveSessionAndQuit()
+        }
+        return .terminateNow
+    }
+
     /// Brings back the files in their order, with unsaved text where there was any.
     func restoreSession() {
         var (drafts, unreadable) = Document.drafts.load()
@@ -61,8 +70,7 @@ final class DocumentController: NSDocumentController {
                                          didReviewAllSelector: didReviewAllSelector, contextInfo: contextInfo)
             return
         }
-        MainWindow.shared.saveSession()
-        MainWindow.shared.isQuitting = true
+        MainWindow.shared.saveSessionAndQuit()
         guard let delegate = delegate as? NSObject, let didReviewAllSelector else { return }
         typealias Reply = @convention(c) (NSObject, Selector, NSDocumentController, Bool, UnsafeMutableRawPointer?) -> Void
         let reply = unsafeBitCast(delegate.method(for: didReviewAllSelector), to: Reply.self)

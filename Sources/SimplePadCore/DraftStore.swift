@@ -74,6 +74,9 @@ public final class DraftStore: Sendable {
         queue.async { try? self.write(session, to: self.sessionURL) }
     }
 
+    /// Returns only after the session, and every write before it, is on disk.
+    public func saveNow(_ session: Session) { queue.sync { try? write(session, to: sessionURL) } }
+
     /// An unreadable session is only a lost list of files; drafts do not depend on it.
     public func loadSession() -> Session {
         queue.sync {

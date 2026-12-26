@@ -62,6 +62,19 @@ final class DocumentTests {
 
     var names: [String] { MainWindow.shared.documents.map(MainWindow.shared.title) }
 
+    /// AppKit closes the files one by one on the way out, even when nothing is unsaved.
+    @Test(arguments: [false, true]) func quittingKeepsTheList(edited: Bool) throws {
+        let files = [try open("a.md", "a"), try open("b.json", "{}"), try open("c.txt", "c")]
+        MainWindow.shared.select(files[1])
+        if edited { type("new ", into: files[1]) }
+        #expect(AppDelegate().applicationShouldTerminate(NSApp) == .terminateNow)
+        for file in files { file.close() }
+        let back = relaunch()
+        #expect(names == ["a.md", "b.json", "c.txt"])
+        #expect(MainWindow.shared.current === back[1])
+        #expect(back[1].text == (edited ? "new {}" : "{}"))
+    }
+
     @Test func savesOnlyOnCommand() async throws {
         let document = try open("a.txt", "старый")
         type("שלום new ", into: document)

@@ -132,10 +132,22 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         saveSession()
     }
 
+    private var session: Session {
+        let files = documents.map { Session.File(id: $0.draftID, path: $0.fileURL?.path(percentEncoded: false)) }
+        return Session(files: files, selected: current?.draftID)
+    }
+
     func saveSession() {
         guard !isRestoring, !isQuitting else { return }
-        let files = documents.map { Session.File(id: $0.draftID, path: $0.fileURL?.path(percentEncoded: false)) }
-        Document.drafts.save(Session(files: files, selected: current?.draftID))
+        Document.drafts.save(session)
+    }
+
+    /// Saves the list for the last time: quitting then closes the files one by one,
+    /// and that must not shorten the saved list.
+    func saveSessionAndQuit() {
+        guard !isQuitting else { return }
+        Document.drafts.saveNow(session)
+        isQuitting = true
     }
 
     // MARK: - List
