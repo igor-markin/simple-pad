@@ -535,25 +535,101 @@ final class DocumentTests {
                 return l.max()! / l.min()!
             }
             let page = NSColor.textBackgroundColor
-            for one in [page, NSColor.textColor, TextLook.dim, TextLook.plate] {
-                #expect(Set(color(one).map { ($0 * 255).rounded() }).count == 1, "has a hue")
+            let look = [("text", TextLook.text), ("dim", TextLook.dim), ("blue", TextLook.blue), ("amber", TextLook.amber), ("value", TextLook.value)]
+            for (label, one) in look {
+                let onPage = ratio(one, page), onPlate = ratio(one, TextLook.plate)
+                fputs("CONTRAST \(name.rawValue) \(label): page \(onPage), plate \(onPlate)\n", stderr)
+                #expect(onPage >= 4.5)
+                if label == "amber" { #expect(onPlate >= 4.5) }
             }
-            let values = [ratio(.textColor, page), ratio(TextLook.dim, page), ratio(.textColor, TextLook.plate),
-                          ratio(TextLook.plate, page), ratio(.textColor, TextLook.dim)]
-            fputs("CONTRAST \(name.rawValue) text \(values[0]), dim \(values[1]), text on plate \(values[2]), plate \(values[3]), text to dim \(values[4])\n", stderr)
-            #expect(values[0] >= 7 && values[1] >= 4.5 && values[2] >= 7 && values[3] >= 1.2 && values[4] >= 3)
+            let pair = TextLook.pair[.foregroundColor] as! NSColor
+            fputs("CONTRAST \(name.rawValue) pair: plate on page \(ratio(TextLook.pairPlate, page)), mark on plate \(ratio(pair, TextLook.pairPlate))\n", stderr)
+            #expect(ratio(TextLook.pairPlate, page) >= 2.8 && ratio(pair, TextLook.pairPlate) >= 4.5)
+            // The parts of a JSON file differ in brightness alone.
+            let parts = [TextLook.dim, TextLook.blue, TextLook.amber, TextLook.value]
+            for i in parts.indices { for j in 0..<i { #expect(ratio(parts[i], parts[j]) >= 1.2, "\(name.rawValue) \(i) \(j)") } }
         }
+    }
+
+    // MARK: - Pairs
+
+    @Test func marksPairs() async throws {
+        let document = try open("a.json", "{\n  \"a\": [1, \"]\"]\n}\n")
+        let view = document.editor!.textView
+        func at(_ caret: Int) -> [Int] {
+            view.setSelectedRange(NSRange(location: caret, length: 0))
+            return view.pair
+        }
+        #expect(at(0) == [0, 18])
+        #expect(at(1) == [0, 18]) // after the bracket works too
+        #expect(at(4) == [4, 6])
+        #expect(at(9) == [9, 16])
+        #expect(at(12) == [])
+        #expect(at(19) == [18, 0])
+        view.setSelectedRange(NSRange(location: 0, length: 1))
+        #expect(view.pair == [])
+        _ = at(0)
+        view.insertText("[", replacementRange: NSRange(location: 0, length: 0))
+        #expect(view.pair == [1, 19])
+        let marked = (0..<view.string.utf16.count).filter { view.layoutManager!.temporaryAttribute(.backgroundColor, atCharacterIndex: $0, effectiveRange: nil) != nil }
+        #expect(marked == [1, 19]) // nothing is left at the old places
+        document.close()
+    }
+
+    @Test func farPairDoesNotBlock() async throws {
+        let count = 400_000
+        let document = try open("a.json", "[\n" + String(repeating: "{\"a\": \"]\"},\n", count: count) + "0]\n")
+        let view = document.editor!.textView, last = view.string.utf16.count - 2
+        for (caret, pair) in [(0, [0, last]), (last, [last, 0])] {
+            view.setSelectedRange(NSRange(location: 5, length: 1))
+            let clock = ContinuousClock(), start = clock.now
+            let blocked = clock.measure { view.setSelectedRange(NSRange(location: caret, length: 0)) }
+            while view.pair.isEmpty, clock.now - start < .seconds(20) { try await Task.sleep(for: .milliseconds(5)) }
+            fputs("PAIR \(last) characters: blocked \(blocked), found after \(clock.now - start)\n", stderr)
+            #expect(view.pair == pair)
+            #expect(blocked < .milliseconds(100))
+        }
+        // An edit stops a search that is still running.
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.insertText("x", replacementRange: NSRange(location: 1, length: 0))
+        view.setSelectedRange(NSRange(location: 5, length: 1))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(view.pair == [])
+        document.close()
     }
 
     /// Pictures for a person to look at: SIMPLEPAD_SNAPSHOTS=folder swift test --filter snapshots
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"] != nil)) func snapshots() async throws {
         let out = URL(filePath: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"]!)
         let long = "Длинный абзац показывает ширину колонки: текст переносится у её края, а не у края окна. "
-        let json = try open("sample.json", "{\n  \"name\": \"SimplePad\",\n  \"שם\": \"שלום\",\n  \"ключ\": [1, -2.5, true, null]\n}\n")
+        _ = try open("sample.json", "{\n  \"name\": \"SimplePad\",\n  \"שם\": \"שלום\",\n  \"ключ\": [1, -2.5, true, null]\n}\n")
         _ = try open("notes.txt", (1...120).map { "Строка \($0): plain text" }.joined(separator: "\n") + "\n")
         let edited = try open("sample.md", "# Заголовок и Title\n\nТекст **жирный**, *курсив*, `код` и [ссылка](a.md).\n" + String(repeating: long, count: 4)
             + "\n\nשלום עולם, זה טקסט **מודגש** בעברית with English inside.\n\n- пункт\n- פריט\n\n| Имя | שם |\n| --- | --- |\n| Кот | חתול |\n\n```swift\nlet a = 1 // != ->\n```\n")
         type(" ", into: edited)
+        edited.editor!.textView.setSelectedRange((edited.text as NSString).range(of: "(a.md"))
+        edited.editor!.textView.setSelectedRange(NSRange(location: (edited.text as NSString).range(of: "(a.md").location, length: 0))
+        let settings = try open("settings.json", """
+        {
+          "appearance": "dark",
+          "fontSize": 13,
+          "lineNumbers": true,
+          "folders": [
+            "~/Documents/Notes",
+            "~/Projects/**/README.md",
+            "~/Desktop/Список покупок.md"
+          ],
+          "reminder": {
+            "enabled": false,
+            "text": "Проверить \\"черновики\\" [раз в неделю] и сохранить всё, что нужно, пока длинная строка переносится на следующую",
+            "hebrew": "שלום עולם",
+            "delays": [0.5, 10, -1, null]
+          },
+          "version": "1"
+        }
+
+        """)
+        settings.editor!.textView.setSelectedRange(NSRange(location: (settings.text as NSString).range(of: "[\n").location, length: 0))
         let window = MainWindow.shared.window!
         for (name, width, appearance) in [("dark", 1470.0, NSAppearance.Name.darkAqua), ("light", 1470, .aqua), ("narrow", 700, .darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
@@ -570,7 +646,7 @@ final class DocumentTests {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             window.appearance = NSAppearance(named: appearance)
             var pictures: [NSBitmapImageRep] = []
-            for document in [json, edited] {
+            for document in [settings, edited] {
                 MainWindow.shared.select(document)
                 try await Task.sleep(for: .milliseconds(500))
                 let view = window.contentView!.superview!

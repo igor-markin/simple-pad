@@ -6,7 +6,8 @@ A tiny native text editor for macOS. No settings, no plugins, no dependencies.
 - One window: open files on the left, a centered column of text on the right. A bold name with a bar beside it is the file on the screen, ● marks unsaved text.
 - Unsaved text goes to a draft within about half a second. Drafts and the list of open files come back at the next launch, even after a crash.
 - Line numbers, find and replace.
-- Highlighting of JSON and Markdown is made for color-blind people: bold, italic, underlines, plates and brightness, no hue at all. Contrast is at least 4.5:1.
+- Highlighting of JSON and Markdown is made for color-blind people: bold, italic, underlines, plates and brightness carry the meaning, blue and amber only repeat it. Contrast is at least 4.5:1.
+- With the cursor next to a quote or a bracket, both ends of the pair stand on a strong plate.
 - ⇧⌘F formats JSON and Markdown. In Markdown it changes only spaces, blank lines and table widths. Invalid JSON is left as it is.
 - Asks which version to keep when another program changes an open file.
 

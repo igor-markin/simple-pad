@@ -16,11 +16,11 @@ enum JSONSyntax {
             let token = tokens[index]
             switch token.kind {
             case .punctuation: return Span(range: token.range, style: .dim)
-            case .number, .word: return Span(range: token.range, style: .emphasis)
+            case .number, .word: return Span(range: token.range, style: [.emphasis, .value])
             case .invalid: return nil
             case .string:
                 let isKey = index + 1 < tokens.count && text[tokens[index + 1].range.lowerBound] == .colon
-                return isKey ? Span(range: token.range, style: .strong) : nil
+                return Span(range: token.range, style: isKey ? [.strong, .name] : .string)
             }
         }
     }

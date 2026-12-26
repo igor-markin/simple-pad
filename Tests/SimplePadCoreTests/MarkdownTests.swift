@@ -25,7 +25,7 @@ struct MarkdownTests {
             let all = units(text), starts = LineIndex(text as NSString).starts
             return Dictionary(Syntax.highlight(all, as: .markdown, starts: starts, kinds: kinds(text)[...]).map { (String(units: all[$0.range]), $0.style.rawValue) }) { $1 }
         }
-        #expect(styled("# Заголовок") == ["#": 5, " Заголовок": 1])
+        #expect(styled("# Заголовок") == ["#": 37, " Заголовок": 33])
         #expect(styled("a **b** _c_ ***d***") == ["**b**": 1, "_c_": 2, "***d***": 3])
         #expect(styled("snake_case_name 2 * 3 * 4") == [:])
         #expect(styled("`a_b_c`") == ["`a_b_c`": 8])

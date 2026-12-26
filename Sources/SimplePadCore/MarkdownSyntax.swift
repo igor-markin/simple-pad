@@ -243,7 +243,7 @@ enum MarkdownInline {
         }
         var i = 0
         if isHeading {
-            mark(line.indices, .strong, &flags)
+            mark(line.indices, [.strong, .name], &flags)
             i = line.firstIndex(of: .hash)!
             while i < line.count, line[i] == .hash {
                 flags[i].formUnion(.dim)

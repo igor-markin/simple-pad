@@ -19,6 +19,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     private var lineKinds: [LineKind]?
     private var kindsTask: Task<Void, Never>?
     private var hasLongLine = false
+    private var pairTask: Task<Void, Never>?
     private weak var document: Document?
 
     var view: NSView { scrollView }
@@ -119,6 +120,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         guard let new = document?.language, new != language else { return }
         language = new
         resetLook()
+        updatePair()
         updateLineKinds(after: .zero)
     }
 
@@ -237,7 +239,83 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         ruler.needsDisplay = true
         updateLineKinds(after: .milliseconds(80))
         styleVisibleText()
+        updatePair()
         document?.textDidChange()
+    }
+
+    // MARK: - Pairs
+
+    func textViewDidChangeSelection(_ notification: Notification) { updatePair() }
+
+    /// Marks the quote or bracket next to the cursor together with its pair.
+    /// A pair that is far away is looked for in short steps, so typing never waits.
+    private func updatePair() {
+        pairTask?.cancel()
+        pairTask = nil
+        textView.pair = []
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { return }
+        for mark in [selection.location, selection.location - 1] where mark >= 0 && mark < storage.length {
+            guard PairSearch.isMark(storage.mutableString.character(at: mark)) else { continue }
+            let line = lineIndex.line(at: mark)
+            guard let units = lines(line..<line + 1) else { return }
+            switch PairSearch.start(units, at: mark - lineIndex.starts[line], as: language) {
+            case .none: continue
+            case .found(let found): textView.pair = [mark, lineIndex.starts[line] + found]
+            case .further(let search): continueSearch(search, from: line, mark: mark)
+            }
+            return
+        }
+    }
+
+    private func continueSearch(_ search: PairSearch, from line: Int, mark: Int) {
+        var search = search
+        var next = search.isForward ? line + 1 : line // the end of the next part when going back
+        /// Works for a few milliseconds; true when there is nothing left to do.
+        func step() -> Bool {
+            let end = ContinuousClock.now + .milliseconds(3)
+            repeat {
+                var part = next..<next
+                if search.isForward {
+                    guard next < lineIndex.count else { return true }
+                    let last = lineIndex.line(at: lineIndex.starts[next] + Self.pairStep)
+                    part = next..<max(next + 1, last)
+                    next = part.upperBound
+                } else {
+                    guard next > 0 else { return true }
+                    let first = lineIndex.line(at: max(0, lineIndex.starts[next] - Self.pairStep))
+                    part = min(next - 1, first + 1)..<next
+                    if first == 0 { part = 0..<next }
+                    next = part.lowerBound
+                }
+                guard let units = lines(part) else { return true }
+                if let found = search.next(units) {
+                    textView.pair = [mark, lineIndex.starts[part.lowerBound] + found]
+                    return true
+                }
+            } while ContinuousClock.now < end
+            return false
+        }
+        if step() { return }
+        pairTask = Task {
+            repeat {
+                try? await Task.sleep(for: .milliseconds(1)) // lets keys and scrolling through
+                if Task.isCancelled { return }
+            } while !step()
+        }
+    }
+
+    private static let pairStep = 32_768
+
+    /// Nil for a huge line: reading it on every move of the cursor would be slow.
+    private func lines(_ range: Range<Int>) -> [UInt16]? {
+        let start = lineIndex.starts[range.lowerBound]
+        let end = range.upperBound < lineIndex.count ? lineIndex.starts[range.upperBound] : storage.length
+        guard end - start <= 1_000_000 else { return nil }
+        return [UInt16](unsafeUninitializedCapacity: end - start) { buffer, count in
+            if end > start { storage.mutableString.getCharacters(buffer.baseAddress!, range: NSRange(location: start, length: end - start)) }
+            count = end - start
+        }
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? { document?.undoManager }
@@ -289,6 +367,18 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
 
 /// Plain text only, with one kind of line ending.
 final class TextView: NSTextView {
+    /// Two characters to put on a strong plate, or none.
+    var pair: [Int] = [] {
+        didSet {
+            guard pair != oldValue, let layout = layoutManager, let length = textStorage?.length else { return }
+            // The whole text: an edit may have moved the old marks.
+            for key in TextLook.pair.keys where !oldValue.isEmpty {
+                layout.removeTemporaryAttribute(key, forCharacterRange: NSRange(location: 0, length: length))
+            }
+            for index in pair { layout.addTemporaryAttributes(TextLook.pair, forCharacterRange: NSRange(location: index, length: 1)) }
+        }
+    }
+
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         guard type == .string, let string = pasteboard.string(forType: .string), string.utf16.contains(13) else {
             return super.readSelection(from: pasteboard, type: type)

@@ -42,8 +42,9 @@ struct JSONTests {
     @Test func styles() {
         let text = units(#"{"k": "v", "n": 1}"#)
         let spans = Syntax.highlight(text, as: .json, starts: [0])
-        #expect(spans.filter { $0.style == .strong }.map { String(units: text[$0.range]) } == ["\"k\"", "\"n\""])
-        #expect(spans.filter { $0.style == .emphasis }.map { String(units: text[$0.range]) } == ["1"])
+        #expect(spans.filter { $0.style == [.strong, .name] }.map { String(units: text[$0.range]) } == ["\"k\"", "\"n\""])
+        #expect(spans.filter { $0.style == [.emphasis, .value] }.map { String(units: text[$0.range]) } == ["1"])
+        #expect(spans.filter { $0.style == .string }.map { String(units: text[$0.range]) } == ["\"v\""])
     }
 
     /// The editor highlights only the lines on the screen: the result must not depend on the rest.

@@ -3,7 +3,7 @@ import CoreText
 import SimplePadCore
 
 /// The only look the text has: JetBrains Mono, with weight, slant, underlines, plates and brightness
-/// for meaning. There is no hue, so it is the same for every kind of color blindness.
+/// for meaning. Color only repeats it, so the text reads the same without color.
 @MainActor
 enum TextLook {
     static let sizeChanged = Notification.Name("SimplePadTextSizeChanged")
@@ -22,16 +22,31 @@ enum TextLook {
         }
     }
 
-    /// At least 4.5:1 against the page, and 3:1 against ordinary text.
-    /// The system's secondary color has less than 4.5:1 in the light appearance.
-    static let dim = gray(light: 0.36, dark: 0.58)
-    static let plate = gray(light: 0.89, dark: 0.24)
+    // Blue, amber and gray stay apart in red-green color blindness, and their brightness
+    // differs too. Nothing is pure white. Contrast is checked in the tests.
+    static let text = color(light: 0x303030, dark: 0xC4C4C4)
+    static let dim = color(light: 0x737373, dark: 0x8A8A8A)
+    static let blue = color(light: 0x0A4A8F, dark: 0x6CAEE8)
+    static let amber = color(light: 0x8A5700, dark: 0xD9B670)
+    static let value = color(light: 0x000000, dark: 0xE2E2E2)
+    static let plate = color(light: 0xEEEEEE, dark: 0x333333)
 
-    private static func gray(light: CGFloat, dark: CGFloat) -> NSColor {
+    static let pairPlate = color(light: 0x999999, dark: 0x666666)
+    static let pair: [NSAttributedString.Key: Any] = [.foregroundColor: color(light: 0x000000, dark: 0xFFFFFF), .backgroundColor: pairPlate]
+
+    private static func color(light: Int, dark: Int) -> NSColor {
         NSColor(name: nil) { appearance in
-            let level = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: level, green: level, blue: level, alpha: 1)
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            func part(_ shift: Int) -> CGFloat { CGFloat(hex >> shift & 255) / 255 }
+            return NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
         }
+    }
+
+    private static func color(_ style: Style) -> NSColor {
+        if style.contains(.dim) { return dim }
+        if style.contains(.link) { return blue }
+        if !style.isDisjoint(with: [.code, .string]) { return amber }
+        return style.contains(.name) ? blue : style.contains(.value) ? value : text
     }
 
     private static var cache: [Bool: [Style: [NSAttributedString.Key: Any]]] = [:]
@@ -41,7 +56,7 @@ enum TextLook {
         if let cached = cache[ligatures]?[style] { return cached }
         var result: [NSAttributedString.Key: Any] = [
             .font: font(style, size: size, ligatures: ligatures),
-            .foregroundColor: style.contains(.dim) ? dim : NSColor.textColor,
+            .foregroundColor: color(style),
             styleKey: Int(style.rawValue),
         ]
         if style.contains(.code) { result[.backgroundColor] = plate }

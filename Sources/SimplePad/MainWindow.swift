@@ -166,6 +166,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         name.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let mark = NSTextField(labelWithString: document.isDocumentEdited ? "●" : "")
+        name.textColor = TextLook.text
+        mark.textColor = TextLook.text
         mark.setAccessibilityLabel(document.isDocumentEdited ? "Unsaved" : "")
         let cell = NSStackView(views: [name, mark])
         cell.distribution = .fill
@@ -195,7 +197,7 @@ final class FileRow: NSTableRowView {
         guard isSelected else { return }
         NSColor.labelColor.withAlphaComponent(0.14).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: 7, yRadius: 7).fill()
-        NSColor.labelColor.setFill()
+        TextLook.text.setFill()
         NSBezierPath(roundedRect: NSRect(x: 3, y: 5, width: 3, height: bounds.height - 10), xRadius: 1.5, yRadius: 1.5).fill()
     }
 }

@@ -12,7 +12,7 @@ public enum Language: Sendable {
     }
 }
 
-/// How a piece of text looks. Meaning is carried by shape and brightness, never by hue.
+/// How a piece of text looks. Shape and brightness carry the meaning; hue only repeats it.
 public struct Style: OptionSet, Sendable, Hashable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
@@ -23,6 +23,10 @@ public struct Style: OptionSet, Sendable, Hashable {
     public static let code = Style(rawValue: 8)
     /// Underlined.
     public static let link = Style(rawValue: 16)
+    /// These three set only the color: JSON keys and headings, JSON strings, other JSON values.
+    public static let name = Style(rawValue: 32)
+    public static let string = Style(rawValue: 64)
+    public static let value = Style(rawValue: 128)
 }
 
 /// All ranges are in UTF-16 units, like `NSRange`.
