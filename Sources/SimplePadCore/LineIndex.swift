@@ -5,6 +5,8 @@ public struct LineIndex: Sendable, Equatable {
     public private(set) var starts: [Int] = [0]
     public var count: Int { starts.count }
 
+    static let part = 65_536
+
     public init() {}
     public init(_ text: NSString) {
         update(text, edited: NSRange(location: 0, length: text.length), delta: text.length)
@@ -25,11 +27,15 @@ public struct LineIndex: Sendable, Equatable {
         let high = min(text.length, edited.upperBound + 1)
         var found: [Int] = []
         if high > low {
-            var units = [unichar](repeating: 0, count: min(text.length, high + 1) - low)
-            text.getCharacters(&units, range: NSRange(location: low, length: units.count))
-            for i in 0..<high - low {
-                let isBreak = units[i] == 10 || (units[i] == 13 && !(i + 1 < units.count && units[i + 1] == 10))
-                if isBreak { found.append(low + i + 1) }
+            // In parts, so that a large file is never copied whole. A part also sees one unit after it.
+            var units = [unichar](repeating: 0, count: min(Self.part, high - low) + 1)
+            for start in stride(from: low, to: high, by: Self.part) {
+                let size = min(Self.part, high - start), count = min(size + 1, text.length - start)
+                text.getCharacters(&units, range: NSRange(location: start, length: count))
+                for i in 0..<size {
+                    let isBreak = units[i] == 10 || (units[i] == 13 && !(i + 1 < count && units[i + 1] == 10))
+                    if isBreak { found.append(start + i + 1) }
+                }
             }
         }
         // A line that starts at s is caused by the unit at s - 1.

@@ -53,14 +53,23 @@ public struct TextFormat: Codable, Equatable, Sendable {
     }
 
     private static func attempt(_ data: Data, _ encoding: String.Encoding, mark: Data) -> (text: String, format: TextFormat)? {
-        guard let raw = String(data: Data(data.dropFirst(mark.count)), encoding: encoding) else { return nil }
+        guard let raw = String(data: mark.isEmpty ? data : Data(data.dropFirst(mark.count)), encoding: encoding) else { return nil }
         var format = TextFormat()
         format.encodingValue = encoding.rawValue
         format.mark = mark
         format.lineEnding = uniformLineEnding(raw)
         let text = format.lineEnding == .lf ? raw : normalize(raw)
-        guard (try? format.encode(text)) == data else { return nil }
+        guard isSame(raw, format, data) ?? ((try? format.encode(text)) == data) else { return nil }
         return (text, format)
+    }
+
+    /// Whether saving gives the same bytes, found without a second copy of the file; nil if that takes encoding.
+    private static func isSame(_ raw: String, _ format: TextFormat, _ data: Data) -> Bool? {
+        guard format.encoding == .utf8, format.lineEnding == .lf else { return nil }
+        let body = data.dropFirst(format.mark.count)
+        return raw.utf8.withContiguousStorageIfAvailable { text in
+            text.count == body.count && (text.isEmpty || body.withUnsafeBytes { memcmp($0.baseAddress!, text.baseAddress!, text.count) == 0 })
+        }
     }
 
     public func encode(_ text: String) throws -> Data {

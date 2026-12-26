@@ -24,6 +24,8 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
 
     var view: NSView { scrollView }
     var text: String { storage.string }
+    /// The live text, without a copy.
+    var content: NSString { storage.mutableString }
     var units: [UInt16] {
         let string = storage.mutableString
         return [UInt16](unsafeUninitializedCapacity: string.length) { buffer, count in
