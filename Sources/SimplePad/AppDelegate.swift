@@ -45,10 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (documents.first { $0.draftID == session.selected } ?? documents.last)?.showWindows()
         }
         if !unreadable.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "Some drafts could not be read"
-            alert.informativeText = "They were left in place:\n" + unreadable.map { $0.path(percentEncoded: false) }.joined(separator: "\n")
-            alert.runModal()
+            Alerts.show("Some drafts could not be read",
+                        "They were left in place:\n" + unreadable.map { $0.path(percentEncoded: false) }.joined(separator: "\n"))
         }
     }
 

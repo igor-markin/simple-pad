@@ -11,6 +11,11 @@ final class DocumentTests {
 
     init() throws {
         _ = NSApplication.shared
+        ScreenGuard.install()
+        Alerts.show = { alert, _, answer in
+            Issue.record("Unexpected alert: \(alert.messageText)\n\(alert.informativeText)")
+            answer(-1)
+        }
         folder = FileManager.default.temporaryDirectory.appending(path: "SimplePadTests-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
@@ -80,6 +85,41 @@ final class DocumentTests {
         #expect(names == ["a.md", "b.json", "c.txt"])
         #expect(MainWindow.shared.current === back[1])
         #expect(back[1].text == (edited ? "new {}" : "{}"))
+    }
+
+    /// Nothing but the transparent main window may reach the screen, whoever asks for it.
+    @Test func nothingReachesTheScreen() throws {
+        try #require(ScreenGuard.isInstalled)
+        let sheet = NSWindow(), panel = NSPanel()
+        for attempt in [
+            { _ = NSAlert().runModal() },
+            { NSAlert().beginSheetModal(for: MainWindow.shared.window!) },
+            { _ = NSApp.runModal(for: panel) },
+            { MainWindow.shared.window!.beginSheet(sheet) },
+            { panel.makeKeyAndOrderFront(nil) },
+            { panel.orderFrontRegardless() },
+            { NSApp.presentError(CocoaError(.fileNoSuchFile)) },
+            { About.show() },
+        ] as [@MainActor () -> Void] {
+            let before = ScreenGuard.attempts.count
+            withKnownIssue { attempt() }
+            #expect(ScreenGuard.attempts.count > before)
+        }
+        #expect(NSApp.windows.allSatisfy { !$0.isVisible || $0.alphaValue == 0 })
+    }
+
+    @Test func unreadableDraftIsReportedAndKept() throws {
+        let store = folder.appending(path: "drafts"), broken = store.appending(path: "\(UUID().uuidString).draft")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: broken)
+        var alerts: [String] = []
+        Alerts.show = { alert, _, answer in
+            alerts.append(alert.messageText + alert.informativeText)
+            answer(0)
+        }
+        #expect(relaunch().isEmpty)
+        #expect(alerts.count == 1 && alerts[0].contains(broken.lastPathComponent))
+        #expect(FileManager.default.fileExists(atPath: broken.path(percentEncoded: false)))
     }
 
     @Test func aboutNamesTheAuthorAndLinks() {
