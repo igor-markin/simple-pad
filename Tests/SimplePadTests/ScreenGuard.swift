@@ -3,8 +3,8 @@ import ObjectiveC
 import Testing
 @testable import SimplePad
 
-/// Stands between AppKit and the screen of the person at the Mac. The main window and the
-/// system highlight of found text stay fully transparent; any other window, sheet or alert is not shown and fails the test that asked for it.
+/// Stands between AppKit and the screen of the person at the Mac. The main window stays fully
+/// transparent; any other window, sheet or alert is not shown and fails the test that asked for it.
 @MainActor
 enum ScreenGuard {
     private(set) static var isInstalled = false
@@ -19,7 +19,7 @@ enum ScreenGuard {
         let originalOrder = unsafeBitCast(method(NSWindow.self, order), to: Order.self)
         replace(NSWindow.self, order, { window, place, other in
             if place != NSWindow.OrderingMode.out.rawValue {
-                guard isExpected(window) else { return blocked("window \(type(of: window)) “\(window.title)”") }
+                guard mayShow(window) else { return }
                 window.alphaValue = 0
                 window.ignoresMouseEvents = true
             }
@@ -30,7 +30,7 @@ enum ScreenGuard {
         typealias Front = @convention(c) (NSWindow, Selector) -> Void
         let originalFront = unsafeBitCast(method(NSWindow.self, regardless), to: Front.self)
         replace(NSWindow.self, regardless, { window in
-            guard isExpected(window) else { return blocked("window \(type(of: window))") }
+            guard mayShow(window) else { return }
             window.alphaValue = 0
             originalFront(window, regardless)
         } as @convention(block) (NSWindow) -> Void)
@@ -54,8 +54,13 @@ enum ScreenGuard {
         isInstalled = true
     }
 
-    private static func isExpected(_ window: NSWindow) -> Bool {
-        window.windowController is MainWindow || String(describing: type(of: window)) == "_NSTextFinderOverlayWindow"
+    /// True for the main window. The highlight of found text belongs to the find bar and fades in
+    /// by itself, so it is left out without failing the test.
+    private static func mayShow(_ window: NSWindow) -> Bool {
+        if window.windowController is MainWindow { return true }
+        let name = String(describing: type(of: window))
+        if name != "_NSTextFinderOverlayWindow" { blocked("window \(name) “\(window.title)”") }
+        return false
     }
 
     private static func blocked(_ what: String) {
