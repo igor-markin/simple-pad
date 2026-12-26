@@ -1,0 +1,35 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.17,0.18,0.21,1",
+      "extended-srgb:0.075,0.08,0.095,1"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "close.svg",
+          "name": "close"
+        },
+        {
+          "image-name": "open.svg",
+          "name": "open"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
