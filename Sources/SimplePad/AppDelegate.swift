@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func showAbout(_ sender: Any?) { About.show() }
     @objc func selectNextFile(_ sender: Any?) { MainWindow.shared.step(1) }
     @objc func selectPreviousFile(_ sender: Any?) { MainWindow.shared.step(-1) }
     @objc func makeTextBigger(_ sender: Any?) { TextLook.size += 1 }

@@ -5,7 +5,7 @@ import SimplePadCore
 @MainActor
 final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     static let longLine = 5_000
-    /// As wide as the Medium transcript of Claude Duet.
+    /// Wide enough for prose and code, narrow enough to read without turning the head.
     static let columnWidth: CGFloat = 1030
 
     let textView: TextView

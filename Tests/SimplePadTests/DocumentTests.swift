@@ -15,7 +15,7 @@ final class DocumentTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
         for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
-        MainWindow.shared = MainWindow()
+        newWindow()
         Document.askVersion = { _, _ in Issue.record("Unexpected question about versions") }
         let fonts = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Resources/Fonts").standardizedFileURL
         for face in ["Regular", "Bold", "Italic", "BoldItalic"] {
@@ -24,6 +24,13 @@ final class DocumentTests {
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// Fully transparent: tests must not show anything on the screen of the person at the Mac.
+    func newWindow() {
+        MainWindow.shared = MainWindow()
+        MainWindow.shared.window?.alphaValue = 0
+        MainWindow.shared.window?.ignoresMouseEvents = true
+    }
 
     func open(_ name: String, _ content: String) throws -> Document {
         let url = folder.appending(path: name)
@@ -55,7 +62,7 @@ final class DocumentTests {
     /// Forgets everything in memory without closing anything, as a crash does, and starts again.
     func relaunch() -> [Document] {
         for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
-        MainWindow.shared = MainWindow()
+        newWindow()
         AppDelegate().restoreSession()
         return MainWindow.shared.documents
     }
@@ -73,6 +80,13 @@ final class DocumentTests {
         #expect(names == ["a.md", "b.json", "c.txt"])
         #expect(MainWindow.shared.current === back[1])
         #expect(back[1].text == (edited ? "new {}" : "{}"))
+    }
+
+    @Test func aboutNamesTheAuthorAndLinks() {
+        let credits = About.credits
+        #expect(credits.string.contains("Igor Markin"))
+        let place = (credits.string as NSString).range(of: "github.com")
+        #expect(credits.attribute(.link, at: place.location, effectiveRange: nil) as? URL == About.link)
     }
 
     @Test func savesOnlyOnCommand() async throws {

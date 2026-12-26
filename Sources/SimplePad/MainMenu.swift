@@ -5,7 +5,7 @@ enum MainMenu {
     static func make() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(submenu("SimplePad", [
-            item("About SimplePad", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("About SimplePad", #selector(AppDelegate.showAbout(_:))),
             .separator(),
             item("Hide SimplePad", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
