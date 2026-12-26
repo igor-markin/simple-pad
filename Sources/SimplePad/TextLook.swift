@@ -2,7 +2,8 @@ import AppKit
 import CoreText
 import SimplePadCore
 
-/// The only look the text has: JetBrains Mono, with weight, slant and brightness for meaning.
+/// The only look the text has: JetBrains Mono, with weight, slant, underlines, plates and brightness
+/// for meaning. There is no hue, so it is the same for every kind of color blindness.
 @MainActor
 enum TextLook {
     static let sizeChanged = Notification.Name("SimplePadTextSizeChanged")
@@ -21,16 +22,30 @@ enum TextLook {
         }
     }
 
+    /// At least 4.5:1 against the page, and 3:1 against ordinary text.
+    /// The system's secondary color has less than 4.5:1 in the light appearance.
+    static let dim = gray(light: 0.36, dark: 0.58)
+    static let plate = gray(light: 0.89, dark: 0.24)
+
+    private static func gray(light: CGFloat, dark: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let level = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: level, green: level, blue: level, alpha: 1)
+        }
+    }
+
     private static var cache: [Bool: [Style: [NSAttributedString.Key: Any]]] = [:]
 
     /// Ligatures such as “!=” make very long lines several times slower to lay out.
     static func attributes(_ style: Style, ligatures: Bool) -> [NSAttributedString.Key: Any] {
         if let cached = cache[ligatures]?[style] { return cached }
-        let result: [NSAttributedString.Key: Any] = [
+        var result: [NSAttributedString.Key: Any] = [
             .font: font(style, size: size, ligatures: ligatures),
-            .foregroundColor: style.contains(.dim) ? NSColor.secondaryLabelColor : NSColor.textColor,
+            .foregroundColor: style.contains(.dim) ? dim : NSColor.textColor,
             styleKey: Int(style.rawValue),
         ]
+        if style.contains(.code) { result[.backgroundColor] = plate }
+        if style.contains(.link) { result[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         cache[ligatures, default: [:]][style] = result
         return result
     }

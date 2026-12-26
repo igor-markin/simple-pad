@@ -3,31 +3,21 @@ import Testing
 @testable import SimplePadCore
 
 struct JSONTests {
-    func problem(_ text: String) -> (String, String)? {
-        let list = Syntax.analyze(units(text), as: .json).problems
-        return list.first.map { (String(units: units(text)[$0.range]), $0.message) }
-    }
+    func isValid(_ text: String) -> Bool { JSONSyntax.isValid(JSONSyntax.tokenize(units(text)), units(text)) }
 
     @Test(arguments: [
-        "", "  \n", "1", "-0.5e+3", "\"\"", "null", "[]", "{}", "[1, 2]", #"{"a": {"b": [true, false, null]}}"#,
+        "1", "-0.5e+3", "\"\"", "null", "[]", "{}", "[1, 2]", #"{"a": {"b": [true, false, null]}}"#,
         #"["\u05d0\n\"\\\/"]"#, #"{"שלום": "привет 👋"}"#,
     ])
-    func valid(_ text: String) { #expect(problem(text) == nil) }
+    func valid(_ text: String) { #expect(isValid(text)) }
 
+    /// Formatting must refuse all of these, so the text stays as it was.
     @Test(arguments: [
-        ("[1,]", "]", "Extra comma"), ("{\"a\":1,}", "}", "Extra comma"), ("[1 2]", "2", "Missing comma"),
-        ("{\"a\" 1}", "1", "Expected “:”"), ("{a: 1}", "a", "Unexpected “a”"), ("{1: 1}", "1", "Expected a key"),
-        ("[1", "1", "Missing “]”"), ("{\"a\":", ":", "Missing “}”"), ("[1}", "}", "Expected “]”"),
-        ("{\"a\":}", "}", "Expected a value"), ("1 2", "2", "Unexpected text after"), ("]", "]", "Unexpected “]”"),
-        ("[01]", "01", "Invalid number"), ("[1.]", "1.", "Invalid number"), ("[-]", "-", "Invalid number"),
-        ("[\"a\n]", "\"a", "Missing closing quote"), ("[\"\\x\"]", "\"\\x\"", "Unknown escape"),
-        ("[\"\\u12\"]", "\"\\u12\"", "four hex"), ("[\"a\tb\"]", "\"a\tb\"", "Control character"),
-        ("// c\n1", "/", "Comments"), ("['a']", "'", "double quotes"), ("[👋]", "👋", "Unexpected “👋”"), ("[,1]", ",", "Expected a value"),
+        "", " \n", "[1,]", "{\"a\":1,}", "[1 2]", "{\"a\" 1}", "{a: 1}", "{1: 1}", "[1", "{\"a\":", "[1}", "{\"a\":}", "{\"a\"}", "1 2", "]", "[01]",
+        "[1.]", "[-]", "[\"a\n]", "[\"a", "[\"a\\", "[\"\\x\"]", "[\"\\u12\"]", "[\"\\u12", "[\"a\tb\"]", "// c\n1", "['a']", "[👋]", "[,1]", "[tru]",
     ])
-    func invalid(_ text: String, _ place: String, _ message: String) throws {
-        let found = try #require(problem(text))
-        #expect(found.0 == place)
-        #expect(found.1.contains(message))
+    func invalid(_ text: String) {
+        #expect(!isValid(text))
         #expect(format(text, .json) == nil)
     }
 
@@ -46,15 +36,28 @@ struct JSONTests {
         }
 
         """)
-        #expect(format("", .json) == nil)
         #expect(format(String(repeating: "[", count: 600) + String(repeating: "]", count: 600), .json) == nil)
     }
 
     @Test func styles() {
         let text = units(#"{"k": "v", "n": 1}"#)
-        let spans = Syntax.analyze(text, as: .json).spans
+        let spans = Syntax.highlight(text, as: .json, starts: [0])
         #expect(spans.filter { $0.style == .strong }.map { String(units: text[$0.range]) } == ["\"k\"", "\"n\""])
         #expect(spans.filter { $0.style == .emphasis }.map { String(units: text[$0.range]) } == ["1"])
+    }
+
+    /// The editor highlights only the lines on the screen: the result must not depend on the rest.
+    @Test func linesAreIndependent() {
+        let lines = ["{\"a\": [1, \"x\",", "\"unclosed , : 1", "true}, \"b\": \"שלום\"", "\"c\\", "null]"]
+        let whole = units(lines.joined(separator: "\n"))
+        var parts: [Span] = [], offset = 0
+        for line in lines {
+            parts += Syntax.highlight(units(line), as: .json, starts: [0]).map {
+                Span(range: $0.range.lowerBound + offset..<$0.range.upperBound + offset, style: $0.style)
+            }
+            offset += line.utf16.count + 1
+        }
+        #expect(parts == Syntax.highlight(whole, as: .json, starts: [0]))
     }
 
     /// The validator agrees with Foundation, and formatting keeps every token.
@@ -88,7 +91,7 @@ struct JSONTests {
             // Foundation also rejects numbers that do not fit in a Double; the syntax is fine.
             if text.allSatisfy(\.isWhitespace) || text.contains(/E\d{3}/) { continue }
             let valid = (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)) != nil
-            #expect((problem(text) == nil) == valid, "\(text)")
+            #expect(isValid(text) == valid, "\(text)")
         }
     }
 }

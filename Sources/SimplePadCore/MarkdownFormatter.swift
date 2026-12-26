@@ -53,7 +53,7 @@ enum MarkdownFormatter {
     }
 
     /// Lines whose spaces may matter.
-    private static func rawLines(_ lines: [ArraySlice<UInt16>], _ kinds: [MarkdownBlocks.Kind]) -> [Bool] {
+    private static func rawLines(_ lines: [ArraySlice<UInt16>], _ kinds: [LineKind]) -> [Bool] {
         var raw = kinds.map { $0 == .code || $0 == .html || $0 == .frontMatter }
         var start = 0
         while start < lines.count {
@@ -76,7 +76,7 @@ enum MarkdownFormatter {
         return raw
     }
 
-    private static func isTopHeading(_ line: ArraySlice<UInt16>, _ kind: MarkdownBlocks.Kind) -> Bool {
+    private static func isTopHeading(_ line: ArraySlice<UInt16>, _ kind: LineKind) -> Bool {
         kind == .heading && line.first == .hash
     }
 
@@ -160,7 +160,7 @@ struct MarkdownTable {
     private var rows: [Row] = []
     var rowCount: Int { rows.count }
 
-    init?(lines: [ArraySlice<UInt16>], kinds: [MarkdownBlocks.Kind], at start: Int) {
+    init?(lines: [ArraySlice<UInt16>], kinds: [LineKind], at start: Int) {
         guard start + 1 < lines.count, kinds[start] == .text, kinds[start + 1] == .text,
               !Self.continuesBlock(lines, kinds, start), let header = Row(lines[start]), !header.isRuler,
               let ruler = Row(lines[start + 1]), ruler.isRuler, header.cells.count == ruler.cells.count else { return nil }
@@ -174,7 +174,7 @@ struct MarkdownTable {
     }
 
     /// A line right after a list item, a quote or another row belongs to it and cannot start a table.
-    private static func continuesBlock(_ lines: [ArraySlice<UInt16>], _ kinds: [MarkdownBlocks.Kind], _ start: Int) -> Bool {
+    private static func continuesBlock(_ lines: [ArraySlice<UInt16>], _ kinds: [LineKind], _ start: Int) -> Bool {
         var i = start
         while i >= 0, kinds[i] == .text {
             let rest = lines[i].drop(while: \.isSpace)

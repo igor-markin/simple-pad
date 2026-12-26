@@ -14,10 +14,13 @@ final class LineNumberView: NSRulerView {
 
     private var font: NSFont { TextLook.font([], size: (TextLook.size * 0.85).rounded()) }
 
+    /// The view itself also covers the margin to the left of the numbers.
+    private(set) var numbersWidth: CGFloat = 0
+
     func updateWidth() {
         let digits = max(3, String(editor.lineIndex.count).count)
-        let width = ceil(CGFloat(digits) * font.maximumAdvancement.width) + 16
-        if width != ruleThickness { ruleThickness = width }
+        numbersWidth = ceil(CGFloat(digits) * font.maximumAdvancement.width) + 16
+        editor.updateColumn()
         needsDisplay = true
     }
 
@@ -32,7 +35,7 @@ final class LineNumberView: NSRulerView {
         guard let layout = textView.layoutManager, let container = textView.textContainer else { return }
         let index = editor.lineIndex
         let length = textView.textStorage?.length ?? 0
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: TextLook.dim]
         let top = convert(NSPoint.zero, from: textView).y + textView.textContainerOrigin.y
         let baseline = TextLook.font([], size: TextLook.size).ascender - font.ascender
 

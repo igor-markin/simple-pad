@@ -3,11 +3,11 @@
 A tiny native text editor for macOS. No settings, no plugins, no dependencies.
 
 - Opens ordinary files. A file changes only when you press ⌘S.
-- Unsaved text goes to a draft within about half a second and comes back at the next launch, even after a crash.
-- Separate windows or system tabs, line numbers, find and replace.
-- JSON and Markdown are highlighted by weight, slant and brightness, not by hue.
-- Problems get a wavy line and an explanation at the bottom: JSON syntax errors, unclosed Markdown code blocks and links to missing files.
-- ⇧⌘F formats JSON and Markdown. In Markdown it changes only spaces, blank lines and table widths.
+- One window: open files on the left, a centered column of text on the right. A bold name with a bar beside it is the file on the screen, ● marks unsaved text.
+- Unsaved text goes to a draft within about half a second. Drafts and the list of open files come back at the next launch, even after a crash.
+- Line numbers, find and replace.
+- Highlighting of JSON and Markdown is made for color-blind people: bold, italic, underlines, plates and brightness, no hue at all. Contrast is at least 4.5:1.
+- ⇧⌘F formats JSON and Markdown. In Markdown it changes only spaces, blank lines and table widths. Invalid JSON is left as it is.
 - Asks which version to keep when another program changes an open file.
 
 ## Build
@@ -21,19 +21,22 @@ swift test
 
 ## Keys
 
-| Key      | Action               |
-| -------- | -------------------- |
-| ⌘N, ⌘T   | New window, new tab  |
-| ⌘F, ⌥⌘F  | Find, replace        |
-| ⌘G, ⇧⌘G  | Next, previous match |
-| ⇧⌘F      | Format               |
-| ⌘+, ⌘-   | Text size            |
+| Key     | Action               |
+| ------- | -------------------- |
+| ⌘N, ⌘O  | New file, open       |
+| ⌘W      | Close the file       |
+| ⌃⇥, ⌃⇧⇥ | Next, previous file  |
+| ⌘F, ⌥⌘F | Find, replace        |
+| ⌘G, ⇧⌘G | Next, previous match |
+| ⇧⌘F     | Format               |
+| ⌘+, ⌘-  | Text size            |
+
+The red button only hides the window; the Dock icon brings it back.
 
 ## Limits
 
-- Files over 5 million characters open without highlighting and checks.
 - Typing in a single line of about a megabyte is slow. If it is JSON, format it first.
-- Drafts are stored unencrypted in `~/Library/Application Support/SimplePad/Drafts`.
+- Drafts and the list of open files are stored unencrypted in `~/Library/Application Support/SimplePad/Drafts`.
 
 ## License
 

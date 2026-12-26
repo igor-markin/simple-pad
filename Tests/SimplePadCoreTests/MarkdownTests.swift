@@ -3,53 +3,38 @@ import Testing
 @testable import SimplePadCore
 
 struct MarkdownTests {
-    func problems(_ text: String, files: Set<String> = []) -> [String] {
-        Syntax.analyze(units(text), as: .markdown, folder: URL(filePath: "/repo/docs"), fileExists: files.contains)
-            .problems.map { String(units: units(text)[$0.range]) + "|" + $0.message }
-    }
+    func kinds(_ text: String) -> [LineKind] { Syntax.lineKinds(units(text), starts: LineIndex(text as NSString).starts) }
 
-    @Test func unclosedCode() {
-        #expect(problems("a\n```swift\nx") == ["```swift|Code block is not closed"])
-        #expect(problems("```\nx\n```") == [])
-        #expect(problems("````\n```\n````") == [])
-        #expect(problems("~~~\n```\n~~~") == [])
-        #expect(problems("- a\n  - b\n\n    ```\n    x\n    ```\n") == [])
-        #expect(problems("1. ```\n   x\n   ```\n") == [])
-        #expect(problems("> ```\n> x\n\ntext") == [])
-        #expect(problems("> ```\n> x\n> ```\n") == [])
-        #expect(problems("```\nx\n``` y\n").count == 1)
-        #expect(problems("``` a`b\nx") == [])
-        #expect(problems("<pre>\n```\n</pre>\n") == [])
-        #expect(problems("<!-- \n```\n-->\n") == [])
-    }
-
-    @Test func links() {
-        let files: Set = ["/repo/docs/a.md", "/repo/docs/my file.md", "/repo/README.md", "/repo/docs/c#.md", "/repo/docs/x(1).md"]
-        for text in ["[t](a.md)", "[t](a.md#part)", "[t](my%20file.md)", "[t](<my file.md>)", "[t](../README.md)", "[t](/README.md)",
-                     "[t](c#.md)", "[t](x(1).md)", "[t](#here)", "[t](https://a.b/c)", "[t](mailto:a@b.c)", "[t](a.md \"Title\")",
-                     "[t]()", "`[t](no.md)`", "```\n[t](no.md)\n```", "\\[t](no.md)", "[^1]: no.md", "[ref]: a.md", "[ref]: not a link",
-                     "f[0](x y)", "<!-- [t](no.md) -->"] {
-            let found = problems(text, files: files)
-            if text.hasPrefix("<!--") { continue }
-            #expect(found == [], "\(text)")
-        }
-        #expect(problems("[t](нет.md)") == ["нет.md|File not found: нет.md"])
-        #expect(problems("# [t](no.md)") == ["no.md|File not found: no.md"])
-        #expect(problems("| [t](no.md) |") == ["no.md|File not found: no.md"])
-        #expect(problems("[![i](i.png)](a.md)", files: files) == ["i.png|File not found: i.png"])
-        #expect(problems("[ref]: no.md 'T'") == ["no.md|File not found: no.md"])
-        #expect(Syntax.analyze(units("[t](no.md)"), as: .markdown, folder: nil).problems == [])
+    @Test func codeBlocks() {
+        #expect(kinds("a\n```swift\nx") == [.text, .fence, .code])
+        #expect(kinds("```\r\nx\r\n```\r\n") == [.fence, .code, .fence, .blank])
+        #expect(kinds("````\n```\n````") == [.fence, .code, .fence])
+        #expect(kinds("~~~\n```\n~~~\na") == [.fence, .code, .fence, .text])
+        #expect(kinds("- a\n\n    ```\n    x\n    ```\nb") == [.text, .blank, .fence, .code, .fence, .text])
+        #expect(kinds("1. ```\n   x\n   ```\n# b") == [.fence, .code, .fence, .heading])
+        #expect(kinds("> ```\n> x\n\ntext") == [.fence, .code, .blank, .text])
+        #expect(kinds("```\nx\n``` y\n# z") == [.fence, .code, .code, .code])
+        #expect(kinds("``` a`b\nx") == [.text, .text])
+        #expect(kinds("<pre>\n```\n</pre>\nx") == [.html, .html, .html, .text])
+        #expect(kinds("<!-- \n```\n-->\nx") == [.html, .html, .html, .text])
+        #expect(kinds("---\na: 1\n---\n# b") == [.frontMatter, .frontMatter, .frontMatter, .heading])
     }
 
     @Test func styles() {
         func styled(_ text: String) -> [String: UInt8] {
-            let all = units(text)
-            return Dictionary(Syntax.analyze(all, as: .markdown).spans.map { (String(units: all[$0.range]), $0.style.rawValue) }) { $1 }
+            let all = units(text), starts = LineIndex(text as NSString).starts
+            return Dictionary(Syntax.highlight(all, as: .markdown, starts: starts, kinds: kinds(text)[...]).map { (String(units: all[$0.range]), $0.style.rawValue) }) { $1 }
         }
         #expect(styled("# Заголовок") == ["#": 5, " Заголовок": 1])
         #expect(styled("a **b** _c_ ***d***") == ["**b**": 1, "_c_": 2, "***d***": 3])
         #expect(styled("snake_case_name 2 * 3 * 4") == [:])
-        #expect(styled("`a_b_c`") == ["`a_b_c`": 4])
+        #expect(styled("`a_b_c`") == ["`a_b_c`": 8])
+        #expect(styled("[t](a_b_.md \"T\") x") == ["t": 16, "(a_b_.md \"T\")": 4])
+        #expect(styled("[![i](i.png)](a.md)") == ["![i]": 16, "(i.png)": 20, "(a.md)": 4])
+        #expect(styled("[ref]: a.md 'T'") == ["[ref]: a.md 'T'": 4])
+        #expect(styled("[ref]: not a link, [^1]: x") == [:])
+        #expect(styled("```\n**a**\n```") == ["```\n": 8, "**a**\n": 8, "```": 8])
+        #expect(styled("<https://a.b> <br>") == ["<": 4, "https://a.b": 16, ">": 4, "<br>": 4])
         #expect(styled("**שלום**") == ["**שלום**": 1])
     }
 

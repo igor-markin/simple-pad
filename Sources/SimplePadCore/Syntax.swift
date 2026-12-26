@@ -12,13 +12,17 @@ public enum Language: Sendable {
     }
 }
 
-/// How a piece of text looks. Meaning is carried by weight, slant and brightness, never by hue.
+/// How a piece of text looks. Meaning is carried by shape and brightness, never by hue.
 public struct Style: OptionSet, Sendable, Hashable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
     public static let strong = Style(rawValue: 1)
     public static let emphasis = Style(rawValue: 2)
     public static let dim = Style(rawValue: 4)
+    /// On a plate.
+    public static let code = Style(rawValue: 8)
+    /// Underlined.
+    public static let link = Style(rawValue: 16)
 }
 
 /// All ranges are in UTF-16 units, like `NSRange`.
@@ -27,33 +31,32 @@ public struct Span: Sendable, Equatable {
     public var style: Style
 }
 
-public struct Problem: Sendable, Equatable {
-    public var range: Range<Int>
-    public var message: String
-    public init(range: Range<Int>, message: String) {
-        self.range = range
-        self.message = message
-    }
-}
-
-public struct Analysis: Sendable {
-    /// Sorted, never overlapping. Text outside the spans has the base style.
-    public var spans: [Span] = []
-    /// Sorted by position.
-    public var problems: [Problem] = []
-    public init() {}
-}
+/// What a Markdown line is. It depends on all the lines before it.
+public enum LineKind: UInt8, Sendable { case blank, text, heading, fence, code, html, frontMatter }
 
 public enum Syntax {
-    /// `folder` is where relative Markdown links start; nil for a file that was never saved.
-    public static func analyze(
-        _ text: [UInt16], as language: Language, folder: URL? = nil,
-        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
-    ) -> Analysis {
+    /// Styles for whole consecutive lines of a file, so only the text on the screen needs work.
+    /// `starts` are the line starts inside `text`; `kinds`, one per line, are needed for Markdown.
+    /// The result is sorted, never overlaps, and leaves out text in the base style.
+    public static func highlight(_ text: [UInt16], as language: Language, starts: [Int],
+                                 kinds: ArraySlice<LineKind> = []) -> [Span] {
         switch language {
-        case .plain: Analysis()
-        case .json: JSONSyntax.analyze(text)
-        case .markdown: MarkdownSyntax.analyze(text, folder: folder, fileExists: fileExists)
+        case .plain: []
+        case .json: JSONSyntax.highlight(text)
+        case .markdown: MarkdownSyntax.highlight(text, lines: lines(text, starts), kinds: kinds)
+        }
+    }
+
+    /// Kinds of all Markdown lines of a file.
+    public static func lineKinds(_ text: [UInt16], starts: [Int]) -> [LineKind] {
+        MarkdownBlocks(text, lines: lines(text, starts)).kinds
+    }
+
+    private static func lines(_ text: [UInt16], _ starts: [Int]) -> [Range<Int>] {
+        starts.indices.map { index in
+            var end = index + 1 < starts.count ? starts[index + 1] : text.count
+            if end > starts[index], text[end - 1] == .lf || text[end - 1] == .cr { end -= 1 }
+            return starts[index]..<end
         }
     }
 

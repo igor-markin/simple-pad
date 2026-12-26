@@ -14,6 +14,8 @@ final class DocumentTests {
         folder = FileManager.default.temporaryDirectory.appending(path: "SimplePadTests-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
+        for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
+        MainWindow.shared = MainWindow()
         Document.askVersion = { _, _ in Issue.record("Unexpected question about versions") }
         let fonts = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Resources/Fonts").standardizedFileURL
         for face in ["Regular", "Bold", "Italic", "BoldItalic"] {
@@ -26,8 +28,14 @@ final class DocumentTests {
     func open(_ name: String, _ content: String) throws -> Document {
         let url = folder.appending(path: name)
         try Data(content.utf8).write(to: url)
+        return try open(url)
+    }
+
+    func open(_ url: URL) throws -> Document {
         let document = try Document(contentsOf: url, ofType: type)
+        NSDocumentController.shared.addDocument(document)
         document.makeWindowControllers()
+        document.showWindows()
         return document
     }
 
@@ -44,12 +52,15 @@ final class DocumentTests {
     func save(_ document: Document) async throws { try await document.save(to: document.fileURL!, ofType: type, for: .saveOperation) }
     func drafts() -> [Draft] { Document.drafts.load().drafts }
 
-    /// What the next launch would show.
+    /// Forgets everything in memory without closing anything, as a crash does, and starts again.
     func relaunch() -> [Document] {
-        let old = Set(NSDocumentController.shared.documents.map(ObjectIdentifier.init))
-        AppDelegate().restoreDrafts()
-        return NSDocumentController.shared.documents.filter { !old.contains(ObjectIdentifier($0)) } as! [Document]
+        for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
+        MainWindow.shared = MainWindow()
+        AppDelegate().restoreSession()
+        return MainWindow.shared.documents
     }
+
+    var names: [String] { MainWindow.shared.documents.map(MainWindow.shared.title) }
 
     @Test func savesOnlyOnCommand() async throws {
         let document = try open("a.txt", "старый")
@@ -80,6 +91,7 @@ final class DocumentTests {
         type("two ", into: named)
         let untitled = Document()
         untitled.makeWindowControllers()
+        untitled.showWindows()
         type("без имени", into: untitled)
         try await Task.sleep(for: .seconds(1))
         // Nothing is closed or flushed here: only the files on disk are left, as after a crash.
@@ -101,20 +113,22 @@ final class DocumentTests {
             var value: Bool?
             @objc func controller(_ c: NSDocumentController, didReviewAll ok: Bool, contextInfo: UnsafeMutableRawPointer?) { value = ok }
         }
+        let clean = try open("clean.txt", "c")
         let document = try open("a.txt", "x")
         type("only a moment ago ", into: document)
+        // `shared` is another controller in tests, so this one gets the documents by hand.
         let controller = DocumentController()
-        NSDocumentController.shared.addDocument(document)
+        controller.addDocument(clean)
+        controller.addDocument(document)
         let reply = Reply()
-        // `shared` may be another controller in tests, so the documents are flushed directly too.
-        #expect(document.saveDraftNow())
         controller.reviewUnsavedDocuments(withAlertTitle: nil, cancellable: true, delegate: reply,
                                           didReviewAllSelector: #selector(Reply.controller(_:didReviewAll:contextInfo:)), contextInfo: nil)
         #expect(reply.value == true)
-        #expect(drafts().map(\.text) == ["only a moment ago x"])
-        document.keepsDraftOnClose = true
+        // The system closes every document before the app exits.
         document.close()
-        #expect(drafts().count == 1)
+        clean.close()
+        #expect(drafts().map(\.text) == ["only a moment ago x"])
+        #expect(relaunch().map(\.text) == ["c", "only a moment ago x"])
     }
 
     @Test func fullDiskIsReported() throws {
@@ -187,8 +201,7 @@ final class DocumentTests {
         let url = folder.appending(path: "win.txt")
         let data = "Привет, это старый файл.\r\nВторая строка, ещё.\r\n".data(using: .windowsCP1251)!
         try data.write(to: url)
-        let document = try Document(contentsOf: url, ofType: type)
-        document.makeWindowControllers()
+        let document = try open(url)
         try await save(document)
         #expect(try Data(contentsOf: url) == data)
         Document.askUTF8 = { _ in false }
@@ -225,17 +238,29 @@ final class DocumentTests {
         document.close()
     }
 
-    @Test func problemsFollowTyping() async throws {
-        let document = try open("a.md", "[t](no.md)\n\n```\ncode\n")
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(document.editor!.problems.map(\.message) == ["File not found: no.md", "Code block is not closed"])
-        #expect(document.editor!.statusText == "⚠︎ Line 1: File not found: no.md (1 of 2)")
-        document.editor!.textView.setSelectedRange(NSRange(location: 12, length: 0))
-        #expect(document.editor!.statusText == "⚠︎ Line 3: Code block is not closed (2 of 2)")
-        document.editor!.textView.setSelectedRange(NSRange(location: (document.text as NSString).length, length: 0))
-        type("```\n", into: document)
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(document.editor!.problems.count == 1)
+    @Test func wrongJSONStaysUntouched() throws {
+        let document = try open("a.json", #"{"a":[1,2}"#)
+        document.formatText(nil)
+        endEvent()
+        #expect(document.text == #"{"a":[1,2}"#)
+        #expect(!document.isDocumentEdited)
+        document.close()
+    }
+
+    @Test func highlightFollowsTyping() async throws {
+        let document = try open("a.md", "**bold**\n\n```\n**code**\n```\n")
+        let storage = document.editor!.textView.textStorage!
+        func style(_ text: String) -> Int {
+            storage.attribute(TextLook.styleKey, at: (storage.string as NSString).range(of: text).location, effectiveRange: nil) as? Int ?? -1
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(style("bold") == Int(Style.strong.rawValue))
+        #expect(style("code") == Int(Style.code.rawValue))
+        // Closing the block earlier turns the code into text.
+        document.editor!.textView.setSelectedRange((storage.string as NSString).range(of: "**code"))
+        type("```\n**code", into: document)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(style("code") == Int(Style.strong.rawValue))
         document.close()
     }
 
@@ -310,16 +335,103 @@ final class DocumentTests {
         document.close()
     }
 
-    @Test func tabsHoldSeparateDocuments() throws {
+    @Test func filesShareOneWindow() async throws {
         let first = try open("a.txt", "one"), second = try open("b.txt", "two")
-        first.showWindows()
-        first.editor!.window!.addTabbedWindow(second.editor!.window!, ordered: .above)
-        #expect(first.editor!.window!.tabbedWindows?.count == 2)
+        let window = MainWindow.shared
+        #expect(names == ["a.txt", "b.txt"])
+        #expect(window.current === second && window.window?.title == "b.txt")
         type("x", into: second)
         #expect(first.text == "one" && second.text == "xtwo")
         #expect(!first.isDocumentEdited && second.isDocumentEdited)
+        #expect(window.window!.isDocumentEdited)
+        window.step(1)
+        #expect(window.current === first && first.windowControllers == [window] && second.windowControllers.isEmpty)
+        #expect(!window.window!.isDocumentEdited)
+        #expect(window.window!.firstResponder === first.editor!.textView)
+        // Saving, undo and drafts work for a file that is not on the screen.
+        #expect(second.saveDraftNow() && drafts().map(\.text) == ["xtwo"])
+        try await save(second)
+        #expect(disk("b.txt") == "xtwo")
+
+        try FileManager.default.createDirectory(at: folder.appending(path: "sub"), withIntermediateDirectories: true)
+        let same = try open("sub/a.txt", "three")
+        #expect(names == ["a.txt — \(folder.lastPathComponent)", "b.txt", "a.txt — sub"])
         first.close()
+        #expect(names == ["b.txt", "a.txt"] && window.current === same)
+        same.close()
+        #expect(window.current === second)
+        window.hideWindow(nil)
+        #expect(names == ["b.txt"] && !window.window!.isVisible)
         second.close()
+        #expect(names.isEmpty)
+    }
+
+    @Test func closingFileWithoutEditsAsksNothing() throws {
+        _ = try open("a.txt", "one")
+        let second = try open("b.txt", "two")
+        MainWindow.shared.window!.performClose(nil)
+        endEvent()
+        #expect(names == ["a.txt"])
+        #expect(!NSDocumentController.shared.documents.contains(second))
+    }
+
+    @Test func fileListComesBack() async throws {
+        _ = try open("a.txt", "one")
+        let second = try open("b.md", "two")
+        _ = try open("gone.txt", "x")
+        let untitled = Document()
+        NSDocumentController.shared.addDocument(untitled)
+        untitled.makeWindowControllers()
+        untitled.showWindows()
+        type("новый", into: untitled)
+        _ = try open("c.txt", "three")
+        second.showWindows()
+        type("edited ", into: second)
+        try await Task.sleep(for: .seconds(1))
+        try FileManager.default.removeItem(at: folder.appending(path: "gone.txt"))
+
+        for _ in 0..<2 { // the second time checks that restoring keeps the session
+            let restored = relaunch()
+            #expect(restored.map(\.text) == ["one", "edited two", "новый", "three"])
+            #expect(restored.map(\.isDocumentEdited) == [false, true, true, false])
+            #expect(MainWindow.shared.current === restored[1])
+        }
+        // A file that was closed on purpose stays closed.
+        MainWindow.shared.documents[0].close()
+        #expect(relaunch().map(\.text) == ["edited two", "новый", "three"])
+    }
+
+    @Test func otherFileIsCheckedWhenSelected() async throws {
+        let first = try open("a.txt", "one"), second = try open("b.txt", "two")
+        try Data("theirs".utf8).write(to: folder.appending(path: "a.txt"))
+        first.checkDisk() // not on the screen: no question yet
+        var asked: [Document] = []
+        Document.askVersion = { document, answer in
+            asked.append(document)
+            answer(false)
+        }
+        first.showWindows()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(asked == [first] && first.text == "theirs" && second.text == "two")
+    }
+
+    @Test func textColumnIsCentered() throws {
+        let document = try open("a.txt", "abc\n")
+        let view = document.editor!.textView, scroll = view.enclosingScrollView!
+        let window = MainWindow.shared.window!
+        for width in [600.0, 1000, 1280, 1900] {
+            window.setContentSize(NSSize(width: width, height: 500))
+            window.contentView!.layoutSubtreeIfNeeded()
+            let column = view.textContainer!.size.width
+            let left = view.convert(view.textContainerOrigin, to: scroll).x
+            let right = scroll.bounds.width - left - column
+            #expect(column <= Editor.columnWidth && left >= 30 && right >= -1, "\(width): \(left) \(column) \(right)")
+            if width == 1900 {
+                #expect(column == Editor.columnWidth)
+                #expect(abs(left - right) <= 20, "\(left) \(right)")
+            }
+        }
+        document.close()
     }
 
     @Test func textSizeChangesEverywhere() throws {
@@ -334,11 +446,26 @@ final class DocumentTests {
         document.close()
     }
 
+    func footprint(peak: Bool = false) -> Int64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return (peak ? info.ledger_phys_footprint_peak : Int64(info.phys_footprint)) / 1_000_000
+    }
+
     /// Run with: SIMPLEPAD_BENCH=1 swift test -c release -Xswiftc -enable-testing --filter bench
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMPLEPAD_BENCH"] != nil)) func bench() async throws {
         let clock = ContinuousClock()
         let row = "{\"id\": 12345, \"name\": \"Имя שם name\", \"tags\": [1, 2.5, true]}"
         let samples = [
+            ("lines-50MB.json", "[\n" + String(repeating: row + ",\n", count: 750_000) + "0]\n"),
+            ("book-50MB.md", String(repeating: "# Title\n\nText **bold** and `code` [x](#a) текст.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n", count: 580_000)),
+            ("asbook-50MB.txt", String(repeating: "# Title\n\nText **bold** and `code` [x](#a) текст.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n", count: 580_000)),
+            ("plain-50MB.txt", "[\n" + String(repeating: row + ",\n", count: 750_000) + "0]\n"),
             ("text-50MB.txt", String(repeating: "Строка plain text שלום 1234567890\n", count: 1_150_000)),
             ("lines-5MB.json", "[\n" + String(repeating: row + ",\n", count: 64_000) + "0]\n"),
             ("latin-50MB.txt", String(repeating: "Строка plain text 1234567890 and more\n", count: 1_150_000)),
@@ -354,11 +481,12 @@ final class DocumentTests {
             let opening = try clock.measure {
                 document = try open(name, text)
                 document.showWindows()
-                document.editor!.window!.displayIfNeeded()
+                MainWindow.shared.window!.displayIfNeeded()
             }
             let view = document.editor!.textView
             try await Task.sleep(for: .seconds(2))
             var typing: [Duration] = []
+            fputs("BENCH \(name): memory \(footprint()) MB, peak \(footprint(peak: true)) MB\n", stderr)
             fputs("BENCH \(name): open \(opening)\n", stderr)
             for location in [0, view.string.utf16.count / 2] {
                 let jump = clock.now
@@ -368,7 +496,7 @@ final class DocumentTests {
                 for _ in 0..<10 {
                     typing.append(clock.measure {
                         view.insertText(" ", replacementRange: view.selectedRange())
-                        document.editor!.window!.displayIfNeeded()
+                        MainWindow.shared.window!.displayIfNeeded()
                     })
                     endEvent()
                     if location == 0, typing.count == 1 { fputs("BENCH \(name): first key \(typing[0])\n", stderr) }
@@ -382,28 +510,77 @@ final class DocumentTests {
         }
     }
 
+    // MARK: - Color blindness
+
+    @Test func leftoversOfOldStyles() async throws {
+        let document = try open("a.md", "`code` [link](x)\n")
+        try await Task.sleep(for: .milliseconds(300))
+        let editor = document.editor!, storage = editor.textView.textStorage!
+        func has(_ key: NSAttributedString.Key, _ index: Int) -> Bool { storage.attribute(key, at: index, effectiveRange: nil) != nil }
+        #expect(has(.backgroundColor, 1) && has(.underlineStyle, 8))
+        editor.textView.insertText("", replacementRange: NSRange(location: 0, length: 1)) // opens the code span
+        editor.textView.insertText("", replacementRange: NSRange(location: 6, length: 1)) // and the link
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!has(.backgroundColor, 1) && !has(.underlineStyle, 7))
+    }
+
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) func contrast(_ name: NSAppearance.Name) {
+        NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+            func color(_ color: NSColor) -> [Double] {
+                let c = color.usingColorSpace(.sRGB)!
+                return [c.redComponent, c.greenComponent, c.blueComponent].map(Double.init)
+            }
+            func ratio(_ a: NSColor, _ b: NSColor) -> Double {
+                let l = [a, b].map { ColorVision.luminance(color($0)) + 0.05 }
+                return l.max()! / l.min()!
+            }
+            let page = NSColor.textBackgroundColor
+            for one in [page, NSColor.textColor, TextLook.dim, TextLook.plate] {
+                #expect(Set(color(one).map { ($0 * 255).rounded() }).count == 1, "has a hue")
+            }
+            let values = [ratio(.textColor, page), ratio(TextLook.dim, page), ratio(.textColor, TextLook.plate),
+                          ratio(TextLook.plate, page), ratio(.textColor, TextLook.dim)]
+            fputs("CONTRAST \(name.rawValue) text \(values[0]), dim \(values[1]), text on plate \(values[2]), plate \(values[3]), text to dim \(values[4])\n", stderr)
+            #expect(values[0] >= 7 && values[1] >= 4.5 && values[2] >= 7 && values[3] >= 1.2 && values[4] >= 3)
+        }
+    }
+
     /// Pictures for a person to look at: SIMPLEPAD_SNAPSHOTS=folder swift test --filter snapshots
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"] != nil)) func snapshots() async throws {
         let out = URL(filePath: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"]!)
-        try Data().write(to: folder.appending(path: "есть.md"))
-        let samples = [
-            ("sample.md", "# Заголовок и Title\n\nТекст **жирный**, *курсив*, `код` и [ссылка](есть.md).\nСломанная [ссылка](нет.md) здесь.\n\nשלום עולם, זה טקסט **מודגש** בעברית with English inside.\n\n- пункт\n- פריט\n\n| Имя | שם |\n| --- | --- |\n| Кот | חתול |\n\n> цитата\n\n```swift\nlet a = 1 // != ->\n"),
-            ("sample.json", "{\n  \"name\": \"SimplePad\",\n  \"שם\": \"שלום\",\n  \"ключ\": [1, -2.5, true, null],\n  \"bad\": [1 2]\n}\n"),
-            ("sample.txt", (1...120).map { "Строка \($0): plain text" }.joined(separator: "\n") + "\n"),
-        ]
+        let long = "Длинный абзац показывает ширину колонки: текст переносится у её края, а не у края окна. "
+        let json = try open("sample.json", "{\n  \"name\": \"SimplePad\",\n  \"שם\": \"שלום\",\n  \"ключ\": [1, -2.5, true, null]\n}\n")
+        _ = try open("notes.txt", (1...120).map { "Строка \($0): plain text" }.joined(separator: "\n") + "\n")
+        let edited = try open("sample.md", "# Заголовок и Title\n\nТекст **жирный**, *курсив*, `код` и [ссылка](a.md).\n" + String(repeating: long, count: 4)
+            + "\n\nשלום עולם, זה טקסט **מודגש** בעברית with English inside.\n\n- пункт\n- פריט\n\n| Имя | שם |\n| --- | --- |\n| Кот | חתול |\n\n```swift\nlet a = 1 // != ->\n```\n")
+        type(" ", into: edited)
+        let window = MainWindow.shared.window!
+        for (name, width, appearance) in [("dark", 1470.0, NSAppearance.Name.darkAqua), ("light", 1470, .aqua), ("narrow", 700, .darkAqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(NSSize(width: width, height: 800))
+            try await Task.sleep(for: .milliseconds(500))
+            let view = window.contentView!.superview!
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])!.write(to: out.appending(path: "window-\(name).png"))
+        }
+
+        // One sheet per appearance: a row for each kind of color vision, JSON and Markdown side by side.
+        window.setContentSize(NSSize(width: 760, height: 470))
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            for (name, text) in samples {
-                let document = try open(name, text)
-                let window = document.editor!.window!
-                window.appearance = NSAppearance(named: appearance)
-                document.showWindows()
-                try await Task.sleep(for: .milliseconds(400))
+            window.appearance = NSAppearance(named: appearance)
+            var pictures: [NSBitmapImageRep] = []
+            for document in [json, edited] {
+                MainWindow.shared.select(document)
+                try await Task.sleep(for: .milliseconds(500))
                 let view = window.contentView!.superview!
                 let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
                 view.cacheDisplay(in: view.bounds, to: image)
-                try image.representation(using: .png, properties: [:])!.write(to: out.appending(path: "\(name)-\(appearance == .aqua ? "light" : "dark").png"))
-                document.close()
+                pictures.append(image)
             }
+            let sheet = ColorVision.sheet(pictures)
+            fputs("SHEET \(appearance.rawValue): largest change of a pixel \(sheet.changes)\n", stderr)
+            try sheet.png.write(to: out.appending(path: appearance == .aqua ? "vision-light.png" : "vision-dark.png"))
         }
     }
 }

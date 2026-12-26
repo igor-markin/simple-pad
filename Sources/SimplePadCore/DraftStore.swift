@@ -30,6 +30,26 @@ public struct Draft: Codable, Sendable {
     public static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 }
 
+/// Files that were open, in the order of the list.
+public struct Session: Codable, Sendable, Equatable {
+    public struct File: Codable, Sendable, Equatable {
+        public var id: UUID
+        /// nil for a document that was never saved: it lives only in its draft.
+        public var path: String?
+        public init(id: UUID, path: String?) {
+            self.id = id
+            self.path = path
+        }
+    }
+
+    public var files: [File]
+    public var selected: UUID?
+    public init(files: [File] = [], selected: UUID? = nil) {
+        self.files = files
+        self.selected = selected
+    }
+}
+
 /// Keeps one file per draft. Writes and removals run in order on one queue, and every write
 /// replaces the file atomically, so a crash leaves either the old draft or the new one.
 public final class DraftStore: Sendable {
@@ -40,18 +60,32 @@ public final class DraftStore: Sendable {
 
     private func url(_ id: UUID) -> URL { folder.appending(path: "\(id.uuidString).draft") }
 
-    private func write(_ draft: Draft) throws {
+    private var sessionURL: URL { folder.appending(path: "session.plist") }
+
+    private func write(_ value: some Encodable, to url: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try encoder.encode(draft).write(to: url(draft.id), options: .atomic)
+        try encoder.encode(value).write(to: url, options: .atomic)
+    }
+
+    public func save(_ session: Session) {
+        queue.async { try? self.write(session, to: self.sessionURL) }
+    }
+
+    /// An unreadable session is only a lost list of files; drafts do not depend on it.
+    public func loadSession() -> Session {
+        queue.sync {
+            guard let data = try? Data(contentsOf: sessionURL) else { return Session() }
+            return (try? PropertyListDecoder().decode(Session.self, from: data)) ?? Session()
+        }
     }
 
     /// Writes in the background. The completion gets the error, if any, on the main queue.
     public func save(_ draft: Draft, completion: @escaping @MainActor @Sendable ((any Error)?) -> Void) {
         queue.async {
-            let result = Result { try self.write(draft) }
+            let result = Result { try self.write(draft, to: self.url(draft.id)) }
             DispatchQueue.main.async {
                 if case .failure(let error) = result { completion(error) } else { completion(nil) }
             }
@@ -59,7 +93,7 @@ public final class DraftStore: Sendable {
     }
 
     /// Returns only after the draft is on disk.
-    public func saveNow(_ draft: Draft) throws { try queue.sync { try write(draft) } }
+    public func saveNow(_ draft: Draft) throws { try queue.sync { try write(draft, to: url(draft.id)) } }
 
     public func remove(_ id: UUID) {
         queue.sync { try? FileManager.default.removeItem(at: url(id)) }

@@ -1,30 +1,27 @@
 import AppKit
 import SimplePadCore
 
-/// One window: text, line numbers and the line with problems.
-final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextStorageDelegate {
-    /// Above this size a JSON or Markdown file is shown as plain text.
-    static let maxAnalyzedLength = 5_000_000
-
+/// One file on the screen: line numbers and a centered column of text.
+@MainActor
+final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     static let longLine = 5_000
+    /// As wide as the Medium transcript of Claude Duet.
+    static let columnWidth: CGFloat = 1030
 
     let textView: TextView
     private let storage = NSTextStorage()
-    private let layout = SquiggleLayoutManager()
+    private let layout = NSLayoutManager()
     private let scrollView = NSScrollView()
-    private let status = NSTextField(labelWithString: "")
-    private let statusBar = NSStackView()
     private(set) var lineIndex = LineIndex()
     private var ruler: LineNumberView!
     private var language: Language
-    private var analysis = Analysis()
-    private var isAnalysisFresh = false
-    private var generation = 0
-    private var analysisTask: Task<Void, Never>?
+    /// Markdown only; nil while the text is newer than the last pass over it.
+    private var lineKinds: [LineKind]?
+    private var kindsTask: Task<Void, Never>?
     private var hasLongLine = false
-    private static var cascade = NSPoint.zero
+    private weak var document: Document?
 
-    private var textDocument: Document? { document as? Document }
+    var view: NSView { scrollView }
     var text: String { storage.string }
     var units: [UInt16] {
         let string = storage.mutableString
@@ -35,26 +32,19 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
     }
 
     init(document: Document, text: String) {
+        self.document = document
         language = document.language
         layout.allowsNonContiguousLayout = true
         layout.usesFontLeading = false
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
+        container.widthTracksTextView = false // see updateColumn
         container.lineFragmentPadding = 6
         layout.addTextContainer(container)
         textView = TextView(frame: .zero, textContainer: container)
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
-        window.tabbingIdentifier = "SimplePad"
-        window.isRestorable = false
-        window.contentMinSize = NSSize(width: 320, height: 200)
-        super.init(window: window)
-        window.delegate = self
-        configureViews(window)
-        window.center()
-        Self.cascade = window.cascadeTopLeft(from: Self.cascade)
+        super.init()
+        configureViews()
 
         lineIndex = LineIndex(text as NSString)
         hasLongLine = lineIndex.longestLine(in: text.utf16.count) > Self.longLine
@@ -63,16 +53,15 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         storage.delegate = self
         ruler.updateWidth()
-        updateStatus()
-        analyze(after: .zero)
+        updateLineKinds(after: .zero)
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(sizeChanged), name: TextLook.sizeChanged, object: nil)
-        center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+            center.addObserver(self, selector: #selector(scrolled), name: name, object: scrollView.contentView)
+        }
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    private func configureViews(_ window: NSWindow) {
+    private func configureViews() {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -97,31 +86,18 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         textView.textContainerInset = NSSize(width: 0, height: 6)
+        textView.insertionPointColor = .textColor // the accent color may be too weak
         textView.delegate = self
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
         ruler = LineNumberView(editor: self, scrollView: scrollView)
         scrollView.verticalRulerView = ruler
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = true
 
-        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        status.lineBreakMode = .byTruncatingTail
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusBar.addArrangedSubview(status)
-        statusBar.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 5, right: 10)
-        statusBar.setHuggingPriority(.required, for: .vertical)
-
-        let stack = NSStackView(views: [scrollView, statusBar])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-        window.contentView = stack
-        scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        statusBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        window.initialFirstResponder = textView
     }
 
     // MARK: - Look
@@ -140,19 +116,26 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
     @objc private func sizeChanged() { resetLook() }
 
     func languageMayHaveChanged() {
-        guard let new = textDocument?.language else { return }
-        if new != language {
-            language = new
-            analysis = Analysis()
-            layout.problems = []
-            resetLook()
-        }
-        analyze(after: .zero)
+        guard let new = document?.language, new != language else { return }
+        language = new
+        resetLook()
+        updateLineKinds(after: .zero)
     }
 
     @objc private func scrolled() {
+        updateColumn()
         styleVisibleText()
         ruler.needsDisplay = true
+    }
+
+    /// Text wider than the column leaves equal margins; line numbers stay right next to it.
+    func updateColumn() {
+        let scroller = scrollView.scrollerStyle == .legacy ? scrollView.verticalScroller?.frame.width ?? 0 : 0
+        let total = scrollView.bounds.width - scroller
+        let width = max(100, min(Self.columnWidth, total - ruler.numbersWidth))
+        let margin = max(0, ((total - width) / 2).rounded() - ruler.numbersWidth)
+        if textView.textContainer!.size.width != width { textView.textContainer!.size.width = width }
+        if ruler.ruleThickness != ruler.numbersWidth + margin { ruler.ruleThickness = ruler.numbersWidth + margin }
     }
 
     /// Only the text on the screen gets styles, so the size of the file does not matter.
@@ -168,28 +151,24 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         storage.beginEditing()
         defer { storage.endEditing() }
         if language != .json { alignParagraphs(from: position, to: end) }
-        guard isAnalysisFresh, language != .plain else { return }
-        let spans = analysis.spans
-        var low = 0, high = spans.count
-        while low < high {
-            let middle = (low + high) / 2
-            if spans[middle].range.upperBound <= position { low = middle + 1 } else { high = middle }
+        guard language != .plain else { return }
+
+        let first = lineIndex.line(at: position), last = lineIndex.line(at: end - 1)
+        if language == .markdown, lineKinds == nil { return }
+        let offset = lineIndex.starts[first]
+        let upper = last + 1 < lineIndex.count ? lineIndex.starts[last + 1] : storage.length
+        var units = [unichar](repeating: 0, count: upper - offset)
+        storage.mutableString.getCharacters(&units, range: NSRange(location: offset, length: units.count))
+        let spans = Syntax.highlight(units, as: language, starts: lineIndex.starts[first...last].map { $0 - offset },
+                                     kinds: lineKinds?[first...last] ?? [])
+        for span in spans {
+            let range = (span.range.lowerBound + offset..<span.range.upperBound + offset).clamped(to: position..<end)
+            guard !range.isEmpty else { continue }
+            setStyle([], NSRange(position..<range.lowerBound))
+            setStyle(span.style, NSRange(range))
+            position = range.upperBound
         }
-        while position < end {
-            var next = end
-            var style = Style()
-            if low < spans.count {
-                if spans[low].range.lowerBound > position {
-                    next = min(end, spans[low].range.lowerBound)
-                } else {
-                    next = min(end, spans[low].range.upperBound)
-                    style = spans[low].style
-                    low += 1
-                }
-            }
-            setStyle(style, NSRange(location: position, length: next - position))
-            position = next
-        }
+        setStyle([], NSRange(position..<end))
     }
 
     /// The system orders the words of a Hebrew line correctly but leaves it at the left edge
@@ -218,61 +197,28 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         storage.enumerateAttribute(TextLook.styleKey, in: range) { value, part, _ in
             if value as? Int != Int(style.rawValue) { stale.append(part) }
         }
-        for part in stale { storage.addAttributes(TextLook.attributes(style, ligatures: !hasLongLine), range: part) }
+        for part in stale {
+            storage.removeAttribute(.backgroundColor, range: part)
+            storage.removeAttribute(.underlineStyle, range: part)
+            storage.addAttributes(TextLook.attributes(style, ligatures: !hasLongLine), range: part)
+        }
     }
 
-    // MARK: - Analysis
-
-    private func analyze(after delay: Duration) {
-        generation += 1
-        isAnalysisFresh = false
-        analysisTask?.cancel()
-        guard language != .plain, storage.length <= Self.maxAnalyzedLength else {
-            analysis = Analysis()
-            layout.problems = []
-            updateStatus()
-            return
-        }
-        let generation = generation
-        analysisTask = Task { [weak self] in
+    /// Whether a Markdown line is code depends on everything above it, so this pass covers
+    /// the whole file, in the background, and keeps one byte per line.
+    private func updateLineKinds(after delay: Duration) {
+        lineKinds = nil
+        kindsTask?.cancel()
+        guard language == .markdown else { return }
+        kindsTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled else { return }
-            let units = self.units, language = self.language
-            let folder = self.textDocument?.fileURL?.deletingLastPathComponent()
-            let result = await Task.detached(priority: .userInitiated) {
-                Syntax.analyze(units, as: language, folder: folder)
-            }.value
-            guard generation == self.generation else { return }
-            self.analysis = result
-            self.isAnalysisFresh = true
-            self.layout.problems = result.problems.map(\.range)
+            let units = self.units, starts = self.lineIndex.starts
+            let result = await Task.detached(priority: .userInitiated) { Syntax.lineKinds(units, starts: starts) }.value
+            guard !Task.isCancelled else { return }
+            self.lineKinds = result
             self.styleVisibleText()
-            self.textView.needsDisplay = true
-            self.updateStatus()
         }
-    }
-
-    var problems: [Problem] { analysis.problems }
-    var statusText: String { status.stringValue }
-
-    private func updateStatus() {
-        statusBar.isHidden = language == .plain
-        guard language != .plain else { return }
-        if storage.length > Self.maxAnalyzedLength {
-            status.stringValue = "Large file: highlighting and checks are off"
-            return
-        }
-        guard !analysis.problems.isEmpty else {
-            status.stringValue = "✓ No problems"
-            return
-        }
-        // The problem on the line of the cursor, or the first one.
-        let current = lineIndex.line(at: textView.selectedRange().location)
-        let index = analysis.problems.firstIndex { lineIndex.line(at: $0.range.lowerBound) == current } ?? 0
-        let problem = analysis.problems[index]
-        let count = analysis.problems.count > 1 ? " (\(index + 1) of \(analysis.problems.count))" : ""
-        status.stringValue = "⚠︎ Line \(lineIndex.line(at: problem.range.lowerBound) + 1): \(problem.message)\(count)"
-        status.toolTip = status.stringValue
     }
 
     // MARK: - Edits
@@ -282,26 +228,19 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         guard mask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
             lineIndex.update(storage.mutableString, edited: range, delta: delta)
-            layout.shiftProblems(edited: range, delta: delta)
-            isAnalysisFresh = false
-            generation += 1
+            lineKinds = nil
         }
     }
 
     func textDidChange(_ notification: Notification) {
         ruler.updateWidth()
         ruler.needsDisplay = true
+        updateLineKinds(after: .milliseconds(80))
         styleVisibleText()
-        analyze(after: .milliseconds(80))
-        textDocument?.textDidChange()
-    }
-
-    func textViewDidChangeSelection(_ notification: Notification) {
-        if isAnalysisFresh { updateStatus() }
+        document?.textDidChange()
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? { document?.undoManager }
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { document?.undoManager }
 
     /// Replaces only the part that differs, as one step of undo.
     func replaceAll(with text: String) { replace(with: Array(text.utf16), caret: nil) }
@@ -345,12 +284,7 @@ final class Editor: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NS
         }
     }
 
-    func windowDidResize(_ notification: Notification) { styleVisibleText() }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        textDocument?.checkDisk()
-        if language == .markdown { analyze(after: .zero) } // linked files may have appeared or gone
-    }
+    func didShow() { scrolled() }
 }
 
 /// Plain text only, with one kind of line ending.
@@ -361,47 +295,5 @@ final class TextView: NSTextView {
         }
         insertText(TextFormat.normalize(string), replacementRange: selectedRange())
         return true
-    }
-}
-
-/// Draws a wavy line under problems. The shape carries the meaning, so no hue is needed.
-final class SquiggleLayoutManager: NSLayoutManager {
-    var problems: [Range<Int>] = []
-
-    func shiftProblems(edited: NSRange, delta: Int) {
-        let oldEnd = edited.upperBound - delta
-        problems = problems.compactMap { range in
-            if range.upperBound <= edited.location { return range }
-            if range.lowerBound >= oldEnd { return range.lowerBound + delta..<range.upperBound + delta }
-            return nil
-        }
-    }
-
-    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
-        super.drawGlyphs(forGlyphRange: glyphs, at: origin)
-        guard !problems.isEmpty, let container = textContainers.first, let length = textStorage?.length else { return }
-        let shown = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        let path = NSBezierPath()
-        for problem in problems where problem.upperBound <= length {
-            let range = NSIntersectionRange(shown, NSRange(problem))
-            guard range.length > 0 else { continue }
-            enumerateEnclosingRects(forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil),
-                                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
-                let y = rect.maxY + origin.y - 2.5
-                var x = rect.minX + origin.x
-                let end = max(rect.maxX + origin.x, x + 6)
-                path.move(to: NSPoint(x: x, y: y))
-                var up = true
-                while x < end {
-                    path.curve(to: NSPoint(x: x + 3, y: y), controlPoint1: NSPoint(x: x + 1, y: y + (up ? -2.5 : 2.5)),
-                               controlPoint2: NSPoint(x: x + 2, y: y + (up ? -2.5 : 2.5)))
-                    x += 3
-                    up.toggle()
-                }
-            }
-        }
-        NSColor.textColor.setStroke()
-        path.lineWidth = 1.2
-        path.stroke()
     }
 }

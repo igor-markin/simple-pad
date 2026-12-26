@@ -13,7 +13,7 @@ final class Document: NSDocument {
         alert.informativeText = "Which version do you want to keep?"
         alert.addButton(withTitle: "Keep Text in Window")
         alert.addButton(withTitle: "Load File from Disk")
-        guard let window = document.windowForSheet else { return answer(true) }
+        guard let window = document.windowForSheet else { return }
         alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
     }
 
@@ -28,7 +28,6 @@ final class Document: NSDocument {
     }
 
     var draftID = UUID()
-    var keepsDraftOnClose = false
     private(set) var editor: Editor?
     private var format = TextFormat()
     /// Digest of the file as it was last read or saved.
@@ -46,16 +45,56 @@ final class Document: NSDocument {
     override class var autosavesInPlace: Bool { false }
     override class var preservesVersions: Bool { false }
 
+    /// All documents share one window; only the selected one owns its controller.
     override func makeWindowControllers() {
-        let editor = Editor(document: self, text: initialText)
-        initialText = ""
-        self.editor = editor
-        addWindowController(editor)
+        if editor == nil {
+            editor = Editor(document: self, text: initialText)
+            initialText = ""
+        }
+        MainWindow.shared.add(self)
+    }
+
+    override func showWindows() {
+        MainWindow.shared.select(self)
+        MainWindow.shared.show()
+    }
+
+    /// A question about a file is asked with that file on the screen.
+    override var windowForSheet: NSWindow? {
+        guard MainWindow.shared.documents.contains(self) else { return nil }
+        showWindows()
+        return MainWindow.shared.window
+    }
+
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {
+        let wasEdited = isDocumentEdited
+        super.updateChangeCount(change)
+        if isDocumentEdited != wasEdited { MainWindow.shared.reload() }
+    }
+
+    func didShow() {
+        checkDisk()
+        editor?.didShow()
+    }
+
+    func closeFile() {
+        canClose(withDelegate: self, shouldClose: #selector(document(_:shouldClose:contextInfo:)), contextInfo: nil)
+    }
+
+    @objc private func document(_ document: NSDocument, shouldClose: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        if shouldClose { close() }
     }
 
     override var fileURL: URL? {
         didSet {
-            if fileURL != oldValue { DispatchQueue.main.async { MainActor.assumeIsolated { self.editor?.languageMayHaveChanged() } } }
+            guard fileURL != oldValue else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.editor?.languageMayHaveChanged()
+                    MainWindow.shared.reload()
+                    MainWindow.shared.saveSession()
+                }
+            }
         }
     }
 
@@ -168,11 +207,23 @@ final class Document: NSDocument {
     }
 
     override func close() {
-        if !keepsDraftOnClose { removeDraft() }
+        if !MainWindow.shared.isQuitting { removeDraft() }
+        MainWindow.shared.remove(self) // before super, which would close the shared window
         super.close()
     }
 
-    static func restore(_ draft: Draft) {
+    /// Opens a file of the last session that had no unsaved text.
+    static func reopen(_ path: String, id: UUID) {
+        let url = URL(filePath: path)
+        guard NSDocumentController.shared.document(for: url) == nil,
+              let document = try? Document(contentsOf: url, ofType: "public.plain-text") else { return }
+        document.draftID = id
+        NSDocumentController.shared.addDocument(document)
+        document.makeWindowControllers()
+    }
+
+    /// Returns false if the draft had already been saved to its file.
+    static func restore(_ draft: Draft) -> Bool {
         let document = Document()
         document.draftID = draft.id
         document.hasDraft = true
@@ -180,17 +231,15 @@ final class Document: NSDocument {
         document.diskDigest = draft.baseDigest
         document.initialText = draft.text
         document.fileType = "public.plain-text"
-        var askVersion = false
         if let path = draft.path {
             let url = URL(filePath: path)
             if path.hasPrefix("/"), let data = try? Data(contentsOf: url) {
                 if (try? draft.format.encode(draft.text)) == data { // saved, but the draft was not removed in time
                     drafts.remove(draft.id)
-                    return
+                    return false
                 }
                 document.fileURL = url
                 document.fileModificationDate = modificationDate(url)
-                askVersion = Draft.digest(data) != draft.baseDigest
             } else {
                 // The file is gone: the text stays under the same name until it is saved again.
                 document.restoredName = path
@@ -201,8 +250,7 @@ final class Document: NSDocument {
         NSDocumentController.shared.addDocument(document)
         document.makeWindowControllers()
         document.updateChangeCount(.changeDone)
-        document.showWindows()
-        if askVersion { DispatchQueue.main.async { document.checkDisk() } }
+        return true
     }
 
     // MARK: - Changes by other programs
@@ -216,8 +264,9 @@ final class Document: NSDocument {
         try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.modificationDate] as? Date
     }
 
+    /// A file that is not on the screen is checked when it is selected.
     func checkDisk() {
-        guard let url = fileURL, let known = diskDigest, !isAskingVersion, let data = try? Data(contentsOf: url) else { return }
+        guard MainWindow.shared.current === self, let url = fileURL, let known = diskDigest, !isAskingVersion, let data = try? Data(contentsOf: url) else { return }
         let digest = Draft.digest(data)
         guard digest != known else { return }
         if (try? format.encode(text)) == data {

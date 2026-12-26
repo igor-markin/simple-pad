@@ -15,7 +15,6 @@ enum MainMenu {
         ]))
         menu.addItem(submenu("File", [
             item("New", #selector(NSDocumentController.newDocument(_:)), "n"),
-            item("New Tab", #selector(NSResponder.newWindowForTab(_:)), "t"),
             item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
@@ -51,6 +50,9 @@ enum MainMenu {
         let window = submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
+            .separator(),
+            item("Next File", #selector(AppDelegate.selectNextFile(_:)), "\t", .control),
+            item("Previous File", #selector(AppDelegate.selectPreviousFile(_:)), "\u{19}", [.control, .shift]),
         ])
         menu.addItem(window)
         NSApp.windowsMenu = window.submenu

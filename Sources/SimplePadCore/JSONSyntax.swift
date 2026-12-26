@@ -1,39 +1,33 @@
-/// Strict JSON (RFC 8259): highlighting, the first syntax error, and whitespace-only formatting.
+/// Strict JSON (RFC 8259): highlighting and whitespace-only formatting.
 enum JSONSyntax {
     enum Kind: Equatable { case punctuation, string, number, word, invalid }
 
     struct Token {
         var kind: Kind
         var range: Range<Int>
-        var error: String?
+        var isValid = true
     }
 
     static let maxDepth = 512
 
-    static func analyze(_ text: [UInt16]) -> Analysis {
+    static func highlight(_ text: [UInt16]) -> [Span] {
         let tokens = tokenize(text)
-        var result = Analysis()
-        result.spans.reserveCapacity(tokens.count)
-        for (index, token) in tokens.enumerated() {
-            let style: Style
+        return tokens.indices.compactMap { index in
+            let token = tokens[index]
             switch token.kind {
-            case .punctuation: style = .dim
-            case .number, .word: style = .emphasis
+            case .punctuation: return Span(range: token.range, style: .dim)
+            case .number, .word: return Span(range: token.range, style: .emphasis)
+            case .invalid: return nil
             case .string:
                 let isKey = index + 1 < tokens.count && text[tokens[index + 1].range.lowerBound] == .colon
-                if !isKey { continue }
-                style = .strong
-            case .invalid: continue
+                return isKey ? Span(range: token.range, style: .strong) : nil
             }
-            result.spans.append(Span(range: token.range, style: style))
         }
-        if let problem = firstProblem(tokens, text) { result.problems = [problem] }
-        return result
     }
 
     static func format(_ text: [UInt16]) -> [UInt16]? {
         let tokens = tokenize(text)
-        guard !tokens.isEmpty, firstProblem(tokens, text) == nil else { return nil }
+        guard isValid(tokens, text) else { return nil }
         var out: [UInt16] = []
         out.reserveCapacity(text.count * 2)
         var depth = 0
@@ -88,66 +82,44 @@ enum JSONSyntax {
                 i += 1
                 tokens.append(Token(kind: .punctuation, range: start..<i))
             case .quote:
-                let error = scanString(text, &i)
-                tokens.append(Token(kind: .string, range: start..<i, error: error))
+                let isValid = scanString(text, &i)
+                tokens.append(Token(kind: .string, range: start..<i, isValid: isValid))
             default:
                 if unit == .dash || unit.isDigit {
                     while i < end, text[i].isDigit || text[i].isASCIILetter || [43, 45, 46].contains(text[i]) { i += 1 }
-                    let valid = isNumber(text[start..<i])
-                    tokens.append(Token(kind: .number, range: start..<i, error: valid ? nil : "Invalid number"))
+                    tokens.append(Token(kind: .number, range: start..<i, isValid: isNumber(text[start..<i])))
                 } else if unit.isWord || unit == .underscore {
                     while i < end, text[i].isWord || text[i] == .underscore { i += 1 }
                     let word = String(units: text[start..<i])
-                    let valid = word == "true" || word == "false" || word == "null"
-                    tokens.append(Token(kind: valid ? .word : .invalid, range: start..<i,
-                                        error: valid ? nil : "Unexpected “\(word.prefix(20))”"))
+                    let isKnown = word == "true" || word == "false" || word == "null"
+                    tokens.append(Token(kind: isKnown ? .word : .invalid, range: start..<i, isValid: isKnown))
                 } else {
                     i += 1
-                    if UTF16.isLeadSurrogate(unit), i < end, UTF16.isTrailSurrogate(text[i]) { i += 1 }
-                    let isComment = unit == 47 && i < end && (text[i] == 47 || text[i] == .star)
-                    let message = isComment ? "Comments are not allowed in JSON"
-                        : unit == 39 ? "Use double quotes" : "Unexpected “\(String(units: text[start..<i]))”"
-                    tokens.append(Token(kind: .invalid, range: start..<i, error: message))
+                    tokens.append(Token(kind: .invalid, range: start..<i, isValid: false))
                 }
             }
         }
         return tokens
     }
 
-    private static func scanString(_ text: [UInt16], _ i: inout Int) -> String? {
-        var error: String?
+    /// Returns false for a string that breaks the rules. An unclosed one ends with its line.
+    private static func scanString(_ text: [UInt16], _ i: inout Int) -> Bool {
+        var isValid = true
         i += 1
-        while i < text.count {
+        while i < text.count, text[i] != .lf, text[i] != .cr {
             let unit = text[i]
-            if unit == .quote {
-                i += 1
-                return error
-            }
-            if unit == .lf || unit == .cr { return "Missing closing quote" }
-            if unit < 0x20 { error = error ?? "Control character in string: use an escape such as \\t" }
-            guard unit == .backslash else {
-                i += 1
-                continue
+            i += 1
+            if unit == .quote { return isValid }
+            if unit < 0x20 { isValid = false }
+            guard unit == .backslash, i < text.count, text[i] != .lf, text[i] != .cr else { continue }
+            switch text[i] {
+            case .quote, .backslash, 47, 98, 102, 110, 114, 116: break
+            case 117: if text[(i + 1)...].prefix(4).filter(isHex).count < 4 { isValid = false }
+            default: isValid = false
             }
             i += 1
-            guard i < text.count, text[i] != .lf, text[i] != .cr else { return "Missing closing quote" }
-            switch text[i] {
-            case .quote, .backslash, 47, 98, 102, 110, 114, 116:
-                i += 1
-            case 117:
-                i += 1
-                var digits = 0
-                while digits < 4, i < text.count, isHex(text[i]) {
-                    i += 1
-                    digits += 1
-                }
-                if digits < 4 { error = error ?? "\\u needs four hex digits" }
-            default:
-                error = error ?? "Unknown escape in string"
-                i += 1
-            }
         }
-        return "Missing closing quote"
+        return false
     }
 
     private static func isHex(_ unit: UInt16) -> Bool {
@@ -181,32 +153,18 @@ enum JSONSyntax {
 
     private enum Expect { case value, valueOrEnd, key, keyOrEnd, colon, commaOrEnd, nothing }
 
-    /// Only the first error is reported: everything after it is guesswork.
-    static func firstProblem(_ tokens: [Token], _ text: [UInt16]) -> Problem? {
-        guard let last = tokens.last else { return nil }
+    static func isValid(_ tokens: [Token], _ text: [UInt16]) -> Bool {
         var closers: [UInt16] = []
         var expect = Expect.value
         for token in tokens {
-            func fail(_ message: String) -> Problem { Problem(range: token.range, message: message) }
-            if let error = token.error { return fail(error) }
+            guard token.isValid else { return false }
             let unit = token.kind == .punctuation ? text[token.range.lowerBound] : 0
-            if expect == .nothing { return fail("Unexpected text after the end of JSON") }
-
             if unit == .closeBrace || unit == .closeBracket {
-                guard let closer = closers.last else { return fail("Unexpected “\(String(units: [unit]))”") }
-                guard unit == closer else { return fail("Expected “\(String(units: [closer]))”") }
-                switch expect {
-                case .valueOrEnd, .keyOrEnd, .commaOrEnd: break
-                case .key: return fail("Extra comma before this bracket")
-                case .value where closer == .closeBracket: return fail("Extra comma before this bracket")
-                case .colon: return fail("Expected “:” after the key")
-                default: return fail("Expected a value")
-                }
+                guard unit == closers.last, [.valueOrEnd, .keyOrEnd, .commaOrEnd].contains(expect) else { return false }
                 closers.removeLast()
                 expect = closers.isEmpty ? .nothing : .commaOrEnd
                 continue
             }
-
             switch expect {
             case .value, .valueOrEnd:
                 switch unit {
@@ -217,23 +175,20 @@ enum JSONSyntax {
                     closers.append(.closeBracket)
                     expect = .valueOrEnd
                 case 0: expect = closers.isEmpty ? .nothing : .commaOrEnd
-                default: return fail("Expected a value")
+                default: return false
                 }
             case .key, .keyOrEnd:
-                guard token.kind == .string else { return fail("Expected a key in double quotes") }
+                guard token.kind == .string else { return false }
                 expect = .colon
             case .colon:
-                guard unit == .colon else { return fail("Expected “:” after the key") }
+                guard unit == .colon else { return false }
                 expect = .value
             case .commaOrEnd:
-                guard unit == .comma else { return fail("Missing comma before this") }
+                guard unit == .comma else { return false }
                 expect = closers.last == .closeBrace ? .key : .value
-            case .nothing: break
+            case .nothing: return false
             }
         }
-        if let closer = closers.last {
-            return Problem(range: last.range, message: "Missing “\(String(units: [closer]))” at the end")
-        }
-        return nil
+        return expect == .nothing
     }
 }

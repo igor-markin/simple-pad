@@ -5,7 +5,14 @@ import SimplePadCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Runs before the system opens files, so a file with a draft opens as that draft.
     func applicationWillFinishLaunching(_ notification: Notification) {
-        restoreDrafts()
+        NSWindow.allowsAutomaticWindowTabbing = false
+        restoreSession()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if hasVisibleWindows || MainWindow.shared.documents.isEmpty { return true }
+        MainWindow.shared.show()
+        return false
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -14,9 +21,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
-    func restoreDrafts() {
-        let (drafts, unreadable) = Document.drafts.load()
-        for draft in drafts { Document.restore(draft) }
+    /// Brings back the files in their order, with unsaved text where there was any.
+    func restoreSession() {
+        var (drafts, unreadable) = Document.drafts.load()
+        let session = Document.drafts.loadSession()
+        MainWindow.shared.restoring {
+            for file in session.files {
+                if let index = drafts.firstIndex(where: { $0.id == file.id }), Document.restore(drafts.remove(at: index)) { continue }
+                if let path = file.path { Document.reopen(path, id: file.id) }
+            }
+            // A crash may come between the draft and the session, so no draft depends on the session.
+            for draft in drafts { _ = Document.restore(draft) }
+            let documents = MainWindow.shared.documents
+            (documents.first { $0.draftID == session.selected } ?? documents.last)?.showWindows()
+        }
         if !unreadable.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Some drafts could not be read"
@@ -25,14 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func newWindowForTab(_ sender: Any?) {
-        let current = NSApp.keyWindow
-        guard let document = try? NSDocumentController.shared.openUntitledDocumentAndDisplay(false) else { return }
-        document.makeWindowControllers()
-        if let window = document.windowControllers.first?.window { current?.addTabbedWindow(window, ordered: .above) }
-        document.showWindows()
-    }
-
+    @objc func selectNextFile(_ sender: Any?) { MainWindow.shared.step(1) }
+    @objc func selectPreviousFile(_ sender: Any?) { MainWindow.shared.step(-1) }
     @objc func makeTextBigger(_ sender: Any?) { TextLook.size += 1 }
     @objc func makeTextSmaller(_ sender: Any?) { TextLook.size -= 1 }
 }
@@ -49,7 +61,8 @@ final class DocumentController: NSDocumentController {
                                          didReviewAllSelector: didReviewAllSelector, contextInfo: contextInfo)
             return
         }
-        for case let document as Document in documents { document.keepsDraftOnClose = true }
+        MainWindow.shared.saveSession()
+        MainWindow.shared.isQuitting = true
         guard let delegate = delegate as? NSObject, let didReviewAllSelector else { return }
         typealias Reply = @convention(c) (NSObject, Selector, NSDocumentController, Bool, UnsafeMutableRawPointer?) -> Void
         let reply = unsafeBitCast(delegate.method(for: didReviewAllSelector), to: Reply.self)

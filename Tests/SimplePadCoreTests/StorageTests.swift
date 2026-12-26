@@ -64,6 +64,20 @@ struct StorageTests {
         #expect(store.load().drafts.isEmpty)
     }
 
+    @Test func session() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DraftStore(folder: folder)
+        #expect(store.loadSession() == Session())
+        let id = UUID()
+        let session = Session(files: [.init(id: id, path: "/מסמך.md"), .init(id: UUID(), path: nil)], selected: id)
+        store.save(session)
+        #expect(store.loadSession() == session)
+        #expect(store.load().drafts.isEmpty && store.load().unreadable.isEmpty)
+        try Data("garbage".utf8).write(to: folder.appending(path: "session.plist"))
+        #expect(store.loadSession() == Session())
+    }
+
     @Test func direction() {
         for text in ["שלום", "- **שלום** abc", "12. 👋 שלום"] { #expect(TextDirection.isRightToLeft(units(text))) }
         for text in ["", "123", "a שלום", "Привет שלום", "| Имя | שם |"] { #expect(!TextDirection.isRightToLeft(units(text))) }

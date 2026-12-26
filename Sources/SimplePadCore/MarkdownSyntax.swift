@@ -1,45 +1,32 @@
 import Foundation
 
-/// Highlighting and problems of Markdown, following CommonMark block rules closely enough
+/// Highlighting of Markdown, following CommonMark block rules closely enough
 /// to know what is code and what is text.
 enum MarkdownSyntax {
     /// Longer lines are left without inline highlighting: bracket matching is quadratic.
     static let maxInlineLength = 10_000
 
-    static func analyze(_ text: [UInt16], folder: URL?, fileExists: (String) -> Bool) -> Analysis {
-        let document = MarkdownBlocks(text)
-        var result = Analysis()
-        var flags: [Style] = []
-        var known: [String: Bool] = [:]
-
-        for (range, kind) in zip(document.lines, document.kinds) {
+    static func highlight(_ text: [UInt16], lines: [Range<Int>], kinds: ArraySlice<LineKind>) -> [Span] {
+        var spans: [Span] = []
+        for (range, kind) in zip(lines, kinds) {
             switch kind {
             case .blank: continue
-            case .code, .frontMatter, .fence:
-                if !range.isEmpty { result.spans.append(Span(range: range, style: .dim)) }
-                continue
-            case .heading, .html, .text: break
-            }
-            guard range.count <= maxInlineLength else { continue }
-            flags = Array(repeating: [], count: range.count)
-            let line = Array(text[range])
-            let links = MarkdownInline.scan(line, isHeading: kind == .heading, into: &flags)
-            appendRuns(of: flags, at: range.lowerBound, to: &result.spans)
-            for link in links {
-                let target = String(units: line[link])
-                let exists = known[target] ?? linkExists(target, folder: folder, fileExists: fileExists)
-                known[target] = exists
-                if !exists {
-                    let shifted = link.lowerBound + range.lowerBound..<link.upperBound + range.lowerBound
-                    result.problems.append(Problem(range: shifted, message: "File not found: \(target)"))
+            case .code, .fence:
+                // With the line feed, so that empty lines do not cut the plate into pieces.
+                let end = min(range.upperBound + 1, text.count)
+                if range.lowerBound < end {
+                    spans.append(Span(range: range.lowerBound..<end, style: .code))
                 }
+            case .frontMatter:
+                if !range.isEmpty { spans.append(Span(range: range, style: .dim)) }
+            case .heading, .html, .text:
+                guard range.count <= maxInlineLength else { continue }
+                var flags = [Style](repeating: [], count: range.count)
+                MarkdownInline.scan(Array(text[range]), isHeading: kind == .heading, into: &flags)
+                appendRuns(of: flags, at: range.lowerBound, to: &spans)
             }
         }
-        if let fence = document.unclosedFence {
-            result.problems.append(Problem(range: document.lines[fence], message: "Code block is not closed"))
-            result.problems.sort { $0.range.lowerBound < $1.range.lowerBound }
-        }
-        return result
+        return spans
     }
 
     private static func appendRuns(of flags: [Style], at offset: Int, to spans: inout [Span]) {
@@ -54,56 +41,29 @@ enum MarkdownSyntax {
         }
     }
 
-    /// Web links, anchors and links that cannot be resolved yet count as existing.
-    static func linkExists(_ target: String, folder: URL?, fileExists: (String) -> Bool) -> Bool {
-        var path = target
-        if path.lowercased().hasPrefix("file://") {
-            guard let url = URL(string: path) else { return true }
-            return fileExists(url.path(percentEncoded: false))
-        }
-        if path.hasPrefix("//") || path.firstMatch(of: /^[A-Za-z][A-Za-z0-9+.\-]*:/) != nil { return true }
-        // A file name may itself contain “#” or “?”, so the full name is tried first.
-        var candidates = [path]
-        if let cut = path.firstIndex(where: { $0 == "#" || $0 == "?" }) {
-            path = String(path[..<cut])
-            candidates.append(path)
-        }
-        if path.isEmpty { return true }
-        guard let folder else { return true }
-        candidates += candidates.compactMap(\.removingPercentEncoding)
-        return candidates.contains { candidate in
-            guard candidate.hasPrefix("/") else {
-                return fileExists(folder.appending(path: candidate).standardizedFileURL.path(percentEncoded: false))
-            }
-            // “/docs/a.md” means the disk root for an editor and the repository root for GitHub.
-            var root = folder.standardizedFileURL
-            while true {
-                let full = root.path(percentEncoded: false)
-                if fileExists((full as NSString).appendingPathComponent(candidate)) { return true }
-                if root.pathComponents.count <= 1 { return false }
-                root.deleteLastPathComponent()
-            }
-        }
-    }
 }
 
 /// Splits Markdown into lines and tells code, raw HTML and front matter from ordinary text.
 struct MarkdownBlocks {
-    enum Kind { case blank, text, heading, fence, code, html, frontMatter }
-
     /// Without the line feed.
-    var lines: [Range<Int>] = []
-    var kinds: [Kind] = []
+    let lines: [Range<Int>]
+    var kinds: [LineKind] = []
     /// Index of the line that opens a code block without an end.
     var unclosedFence: Int?
 
     init(_ text: [UInt16]) {
+        var lines: [Range<Int>] = []
         var start = 0
         for i in text.indices where text[i] == .lf {
             lines.append(start..<i)
             start = i + 1
         }
         lines.append(start..<text.count)
+        self.init(text, lines: lines)
+    }
+
+    init(_ text: [UInt16], lines: [Range<Int>]) {
+        self.lines = lines
         kinds.reserveCapacity(lines.count)
 
         var openFence: (fence: Fence, line: Int)?
@@ -276,9 +236,8 @@ struct MarkdownBlocks {
 
 /// Inline marks of one line.
 enum MarkdownInline {
-    /// Fills `flags` (one per unit) and returns the ranges of link targets.
-    static func scan(_ line: [UInt16], isHeading: Bool, into flags: inout [Style]) -> [Range<Int>] {
-        var links: [Range<Int>] = []
+    /// Fills `flags`, one per unit.
+    static func scan(_ line: [UInt16], isHeading: Bool, into flags: inout [Style]) {
         func mark(_ range: Range<Int>, _ style: Style, _ flags: inout [Style]) {
             for i in range { flags[i].formUnion(style) }
         }
@@ -304,10 +263,7 @@ enum MarkdownInline {
                     break
                 }
             }
-            if let target = definitionTarget(line, from: i) {
-                mark(i..<line.count, .dim, &flags)
-                return [target]
-            }
+            if isDefinition(line, from: i) { return mark(i..<line.count, .dim, &flags) }
         }
 
         let isTable = i < line.count && line[i] == .pipe
@@ -322,7 +278,7 @@ enum MarkdownInline {
                 i += 1
             case .backtick:
                 let end = codeEnd(line, i)
-                if let end { mark(i..<end, .dim, &flags) }
+                if let end { mark(i..<end, .code, &flags) }
                 i = end ?? i + run(line, i)
             case .star, .underscore:
                 let count = run(line, i)
@@ -334,17 +290,20 @@ enum MarkdownInline {
                 // <https://…> and HTML tags: no emphasis inside.
                 if i + 1 < line.count, line[i + 1].isASCIILetter || line[i + 1] == 47,
                    let end = line[i...].firstIndex(of: .greater) {
+                    let inside = line[i + 1..<end]
+                    let isLink = inside.contains(.colon) && !inside.contains(where: \.isSpace)
                     mark(i..<end + 1, .dim, &flags)
+                    if isLink { for j in inside.indices { flags[j] = .link } }
                     i = end + 1
                 } else {
                     i += 1
                 }
             case .openBracket:
                 if let close = closingBracket(line, i), close + 1 < line.count, line[close + 1] == .openParen,
-                   let link = destination(line, close + 1) {
-                    if !link.target.isEmpty { links.append(link.target) }
-                    mark(close + 1..<link.end, .dim, &flags)
-                    jumps[close] = link.end
+                   let end = destinationEnd(line, close + 1) {
+                    mark(i + 1..<close, .link, &flags)
+                    mark(close + 1..<end, .dim, &flags)
+                    jumps[close] = end
                 }
                 i += 1
             case .closeBracket:
@@ -353,7 +312,6 @@ enum MarkdownInline {
                 i += 1
             }
         }
-        return links
     }
 
     private static func run(_ line: [UInt16], _ start: Int) -> Int {
@@ -437,10 +395,10 @@ enum MarkdownInline {
     }
 
     /// Parses “(target "title")” that starts at `open`.
-    private static func destination(_ line: [UInt16], _ open: Int) -> (target: Range<Int>, end: Int)? {
+    private static func destinationEnd(_ line: [UInt16], _ open: Int) -> Int? {
         var i = open + 1
         while i < line.count, line[i].isSpace { i += 1 }
-        guard let (target, next) = target(line, i, stopsAtParen: true) else { return nil }
+        guard let next = targetEnd(line, i, stopsAtParen: true) else { return nil }
         i = next
         while i < line.count, line[i].isSpace { i += 1 }
         if i < line.count, line[i] != .closeParen {
@@ -452,14 +410,13 @@ enum MarkdownInline {
             while i < line.count, line[i].isSpace { i += 1 }
         }
         guard i < line.count, line[i] == .closeParen else { return nil }
-        return (target, i + 1)
+        return i + 1
     }
 
-    private static func target(_ line: [UInt16], _ start: Int, stopsAtParen: Bool) -> (Range<Int>, Int)? {
+    private static func targetEnd(_ line: [UInt16], _ start: Int, stopsAtParen: Bool) -> Int? {
         var i = start
         if i < line.count, line[i] == .less {
-            guard let end = line[i...].firstIndex(of: .greater) else { return nil }
-            return (i + 1..<end, end + 1)
+            return line[i...].firstIndex(of: .greater).map { $0 + 1 }
         }
         var depth = 0
         while i < line.count, !line[i].isSpace {
@@ -471,19 +428,18 @@ enum MarkdownInline {
             }
             i += 1
         }
-        return (start..<i, i)
+        return i
     }
 
     /// “[label]: target”, but not a footnote “[^1]: text”.
-    private static func definitionTarget(_ line: [UInt16], from start: Int) -> Range<Int>? {
+    private static func isDefinition(_ line: [UInt16], from start: Int) -> Bool {
         guard start < line.count, line[start] == .openBracket, let close = closingBracket(line, start),
-              close > start + 1, line[start + 1] != 94, close + 1 < line.count, line[close + 1] == .colon else { return nil }
+              close > start + 1, line[start + 1] != 94, close + 1 < line.count, line[close + 1] == .colon else { return false }
         var i = close + 2
         while i < line.count, line[i].isSpace { i += 1 }
-        guard let (range, next) = target(line, i, stopsAtParen: false), !range.isEmpty else { return nil }
+        guard let next = targetEnd(line, i, stopsAtParen: false), next > i else { return false }
         // Anything but a title after the target makes it an ordinary sentence.
         let rest = line[next...].drop(while: \.isSpace)
-        guard rest.isEmpty || [.quote, 39, .openParen].contains(rest.first!) else { return nil }
-        return range
+        return rest.isEmpty || [.quote, 39, .openParen].contains(rest.first!)
     }
 }
