@@ -8,23 +8,16 @@ final class Document: NSDocument {
 
     /// Asks which version to keep; tests replace it. The answer is true for the text in the window.
     static var askVersion: (Document, @escaping (Bool) -> Void) -> Void = { document, answer in
-        let alert = NSAlert()
-        alert.messageText = "“\(document.displayName ?? "")” was changed by another program"
-        alert.informativeText = "Which version do you want to keep?"
-        alert.addButton(withTitle: "Keep Text in Window")
-        alert.addButton(withTitle: "Load File from Disk")
         guard let window = document.windowForSheet else { return }
-        alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
+        Alerts.show("“\(document.displayName ?? "")” was changed by another program", "Which version do you want to keep?",
+                    buttons: ["Keep Text in Window", "Load File from Disk"], on: window) { answer($0 == 0) }
     }
 
     /// Asks whether to change the encoding when the file’s own one lacks some characters.
     static var askUTF8: (any Error) -> Bool = { error in
-        let alert = NSAlert()
-        alert.messageText = "Save the file as UTF-8?"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "Save as UTF-8")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        var agrees = false // an alert without a window answers before it returns
+        Alerts.show("Save the file as UTF-8?", error.localizedDescription, buttons: ["Save as UTF-8", "Cancel"]) { agrees = $0 == 0 }
+        return agrees
     }
 
     var draftID = UUID()
