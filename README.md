@@ -16,6 +16,8 @@ A tiny native text editor for macOS. No settings, no plugins, no dependencies.
 Needs macOS 27 or later on Apple silicon and Xcode 27.
 
 ```sh
+git clone https://github.com/igor-markin/simple-pad.git
+cd simple-pad
 ./scripts/build.sh   # creates build/SimplePad.app
 swift test
 ```
@@ -40,5 +42,7 @@ The red button only hides the window; the Dock icon brings it back.
 - Drafts and the list of open files are stored unencrypted in `~/Library/Application Support/SimplePad/Drafts`.
 
 ## License
+
+Author: [Igor Markin](https://github.com/igor-markin).
 
 Code: [MIT](LICENSE). The bundled JetBrains Mono font: [SIL Open Font License 1.1](Resources/Fonts/OFL.txt).
