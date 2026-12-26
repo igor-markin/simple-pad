@@ -64,6 +64,11 @@ struct StorageTests {
         #expect(store.load().drafts.isEmpty)
     }
 
+    @Test func direction() {
+        for text in ["שלום", "- **שלום** abc", "12. 👋 שלום"] { #expect(TextDirection.isRightToLeft(units(text))) }
+        for text in ["", "123", "a שלום", "Привет שלום", "| Имя | שם |"] { #expect(!TextDirection.isRightToLeft(units(text))) }
+    }
+
     @Test func lineIndexFollowsEdits() {
         var random = Seeded(state: 5)
         let text = NSMutableString()

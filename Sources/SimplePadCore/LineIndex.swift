@@ -13,6 +13,10 @@ public struct LineIndex: Sendable, Equatable {
     /// Zero-based line that contains the UTF-16 offset.
     public func line(at offset: Int) -> Int { firstStart(after: offset) - 1 }
 
+    public func longestLine(in length: Int) -> Int {
+        zip(starts, starts.dropFirst() + [length]).reduce(0) { max($0, $1.1 - $1.0) }
+    }
+
     /// `edited` is the changed range in the new text and `delta` the change of length,
     /// exactly as `NSTextStorage` reports them.
     public mutating func update(_ text: NSString, edited: NSRange, delta: Int) {
