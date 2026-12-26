@@ -18,3 +18,6 @@ struct Seeded: RandomNumberGenerator {
         return z ^ (z >> 31)
     }
 }
+
+/// Unlike `String`, keeps a broken surrogate pair.
+func string(_ units: [UInt16]) -> NSString { NSString(characters: units, length: units.count) }

@@ -145,9 +145,13 @@ final class Document: NSDocument {
 
     // MARK: - Drafts
 
+    /// Every draft holds the whole text, so a large one is written less often: half a second up to
+    /// a million characters, then longer, but never more than five seconds.
+    static func draftDelay(length: Int) -> TimeInterval { min(5, max(0.5, Double(length) / 2_000_000)) }
+
     func textDidChange() {
         guard draftTimer == nil else { return }
-        draftTimer = .scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+        draftTimer = .scheduledTimer(withTimeInterval: Self.draftDelay(length: editor?.content.length ?? 0), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveDraftSoon() }
         }
     }
@@ -187,7 +191,7 @@ final class Document: NSDocument {
 
     private func makeDraft() -> Draft {
         Draft(id: draftID, path: fileURL?.path(percentEncoded: false) ?? restoredName, baseDigest: diskDigest,
-              format: format, text: editor?.units ?? Array(initialText.utf16))
+              format: format, text: editor?.content ?? initialText as NSString)
     }
 
     private func removeDraft() {

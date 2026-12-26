@@ -122,6 +122,11 @@ final class DocumentTests {
         #expect(FileManager.default.fileExists(atPath: broken.path(percentEncoded: false)))
     }
 
+    @Test func largeDraftsAreRarer() {
+        #expect(Document.draftDelay(length: 0) == 0.5 && Document.draftDelay(length: 1_000_000) == 0.5)
+        #expect(Document.draftDelay(length: 4_000_000) == 2 && Document.draftDelay(length: 50_000_000) == 5)
+    }
+
     @Test func aboutNamesTheAuthorAndLinks() {
         let credits = About.credits
         #expect(credits.string.contains("Igor Markin"))

@@ -48,7 +48,7 @@ struct StorageTests {
         #expect(store.load().drafts.isEmpty)
         let id = UUID()
         let text = units("שלום\r\nпривет 👋") + [0xD800]
-        try store.saveNow(Draft(id: id, path: "/a.md", baseDigest: Data([1]), format: TextFormat(), text: text))
+        try store.saveNow(Draft(id: id, path: "/a.md", baseDigest: Data([1]), format: TextFormat(), text: string(text)))
         try Data("garbage".utf8).write(to: folder.appending(path: "broken.draft"))
 
         let loaded = DraftStore(folder: folder).load()
@@ -59,9 +59,77 @@ struct StorageTests {
         #expect(Array(loaded.drafts[0].text.utf16.prefix(14)) == Array(text.prefix(14)))
 
         // A removal after a background write wins: a saved document must not leave an old draft.
-        store.save(Draft(id: id, path: nil, baseDigest: nil, format: TextFormat(), text: [65])) { _ in }
+        store.save(Draft(id: id, path: nil, baseDigest: nil, format: TextFormat(), text: "A")) { _ in }
         store.remove(id)
         #expect(store.load().drafts.isEmpty)
+    }
+
+    /// Files written by the build of 26 December 2026, before the header.
+    @Test func oldDraftsAreRead() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let named = "11111111-2222-3333-4444-555555555555", untitled = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+        try Data(base64Encoded: "YnBsaXN0MDDVAQIDBAUGBwgJEFJpZFRwYXRoWmJhc2VEaWdlc3RWZm9ybWF0VXVuaXRzXxAkMTExMTExMTEtMjIyMi0zMzMzLTQ0NDQtNTU1NTU1NTU1NTU1Wy9ub3Rlcy9hLm1kTxAgypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLvTCgsMDQ4PXWVuY29kaW5nVmFsdWVUbWFya1psaW5lRW5kaW5nFAAAAAAAAAAAAAAAAAAAAARD77u/Ug0KTxA6RQBuAGcAbABpAHMAaAAsACAAQARDBEEEQQQ6BDgEOQQsACAA4gXRBegF2QXqBSAAPdhL3AoAANhBAAAIABMAFgAbACYALQAzAFoAZgCJAJAAngCjAK4AvwDDAMYAAAAAAAACAQAAAAAAAAARAAAAAAAAAAAAAAAAAAABAw==")!
+            .write(to: folder.appending(path: "\(named).draft"))
+        try Data(base64Encoded: "YnBsaXN0MDDTAQIDBAUMUmlkVmZvcm1hdFV1bml0c18QJDY2NjY2NjY2LTc3NzctODg4OC05OTk5LUFBQUFBQUFBQUFBQdMGBwgJCgtdZW5jb2RpbmdWYWx1ZVRtYXJrWmxpbmVFbmRpbmcUAAAAAAAAAAAAAAAAAAAABEBRCkRoAGkACA8SGR9GTVtga3x9fwAAAAAAAAEBAAAAAAAAAA0AAAAAAAAAAAAAAAAAAACE")!
+            .write(to: folder.appending(path: "\(untitled).draft"))
+
+        let store = DraftStore(folder: folder)
+        // Read, written again in the new format, and read once more.
+        for _ in 0..<2 {
+            let (drafts, unreadable) = store.load()
+            #expect(unreadable.isEmpty && drafts.count == 2)
+            let first = try #require(drafts.first { $0.id.uuidString == named })
+            #expect(first.path == "/notes/a.md" && first.baseDigest == Draft.digest(Data("a".utf8)))
+            #expect(first.format.mark == Data([0xEF, 0xBB, 0xBF]) && first.format.lineEnding == .crlf)
+            #expect(units(first.text).starts(with: units("English, русский, עברית 👋\n")) && (first.text as NSString).length == 29)
+            let second = try #require(drafts.first { $0.id.uuidString == untitled })
+            #expect(second.path == nil && second.baseDigest == nil && second.text == "hi")
+            for draft in drafts { try store.saveNow(draft) }
+        }
+    }
+
+    @Test func damagedDraftIsNotTakenForText() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DraftStore(folder: folder), id = UUID(), file = folder.appending(path: "\(id.uuidString).draft")
+        try store.saveNow(Draft(id: id, path: nil, baseDigest: nil, format: TextFormat(), text: "text of a draft"))
+        let whole = try Data(contentsOf: file)
+        for size in 0..<whole.count {
+            try whole.prefix(size).write(to: file)
+            #expect(store.load().drafts.isEmpty && store.load().unreadable.count == 1)
+        }
+        // A write that never finished does not touch the previous draft.
+        try whole.write(to: file)
+        let half = file.appendingPathExtension("new")
+        try whole.prefix(20).write(to: half)
+        #expect(store.load().drafts.map(\.text) == ["text of a draft"])
+        #expect(!FileManager.default.fileExists(atPath: half.path(percentEncoded: false)))
+    }
+
+    /// Large texts take another way through memory.
+    @Test func largeDraft() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DraftStore(folder: folder)
+        let text = String(repeating: "Строка text שלום 👋\r\n", count: 60_000)
+        let live = NSMutableString(string: text)
+        let draft = Draft(id: UUID(), path: nil, baseDigest: nil, format: TextFormat(), text: live)
+        live.setString("typed later") // the draft is a snapshot
+        try store.saveNow(draft)
+        #expect(store.load().drafts.map(\.text) == [text])
+        #expect(try TextFormat.decode(Data(text.utf8)).format.lineEnding == .crlf)
+        #expect(LineIndex(text as NSString).count == 60_001)
+    }
+
+    /// Line breaks on the edges of the parts in which a large text is read.
+    @Test(arguments: ["\n", "\r", "\r\n"]) func lineIndexParts(_ ending: String) {
+        for shift in -2...2 {
+            let text = String(repeating: "a", count: LineIndex.part + shift) + ending + String(repeating: "b", count: LineIndex.part) + ending
+            let first = LineIndex.part + shift + ending.utf16.count
+            #expect(LineIndex(text as NSString).starts == [0, first, first + LineIndex.part + ending.utf16.count])
+        }
     }
 
     @Test func session() throws {
