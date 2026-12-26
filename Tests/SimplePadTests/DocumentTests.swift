@@ -510,6 +510,24 @@ final class DocumentTests {
         }
     }
 
+    /// Files opened together once kept taking the window from each other, forever.
+    @Test func filesOpenedTogetherSettle() async throws {
+        let first = try open("a.json", "[1]"), second = try open("b.txt", "b"), third = try open("c.md", "c")
+        try await Task.sleep(for: .milliseconds(300))
+        var switches = 0, last = MainWindow.shared.current
+        let before = clock()
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(5))
+            if MainWindow.shared.current !== last { switches += 1; last = MainWindow.shared.current }
+        }
+        let busy = Double(clock() - before) / Double(CLOCKS_PER_SEC)
+        fputs("IDLE: \(switches) switches, \(busy) s of processor time\n", stderr)
+        #expect(switches == 0 && busy < 0.3)
+        #expect(MainWindow.shared.current === third)
+        #expect(first.windowForSheet != nil && MainWindow.shared.current === third, "asking for the window must not switch files")
+        for document in [first, second, third] { document.close() }
+    }
+
     // MARK: - Color blindness
 
     @Test func leftoversOfOldStyles() async throws {

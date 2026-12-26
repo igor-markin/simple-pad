@@ -59,11 +59,9 @@ final class Document: NSDocument {
         MainWindow.shared.show()
     }
 
-    /// A question about a file is asked with that file on the screen.
+    /// Only answers: AppKit asks after showing any file, so switching files here never ends.
     override var windowForSheet: NSWindow? {
-        guard MainWindow.shared.documents.contains(self) else { return nil }
-        showWindows()
-        return MainWindow.shared.window
+        MainWindow.shared.documents.contains(self) ? MainWindow.shared.window : nil
     }
 
     override func updateChangeCount(_ change: NSDocument.ChangeType) {
@@ -78,6 +76,7 @@ final class Document: NSDocument {
     }
 
     func closeFile() {
+        MainWindow.shared.select(self) // a question about a file is asked with that file on the screen
         canClose(withDelegate: self, shouldClose: #selector(document(_:shouldClose:contextInfo:)), contextInfo: nil)
     }
 
