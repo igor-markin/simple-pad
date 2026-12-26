@@ -5,6 +5,7 @@ import AppKit
 enum ColorVision {
     static let kinds: [(name: String, matrix: [Double])] = [
         ("Normal vision", [1, 0, 0, 0, 1, 0, 0, 0, 1]),
+        ("Protanopia", [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998]),
         ("Deuteranopia", [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881]),
         ("No color at all", [0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722]),
     ]
@@ -12,6 +13,12 @@ enum ColorVision {
     nonisolated static func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
     nonisolated static func encoded(_ value: Double) -> Double { value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055 }
     nonisolated static func luminance(_ rgb: [Double]) -> Double { 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]) }
+
+    static func seen(_ rgb: [Double], _ matrix: [Double]) -> [Double] {
+        (0..<3).map { row in
+            encoded(min(max((0..<3).reduce(0) { $0 + matrix[row * 3 + $1] * linear(rgb[$1]) }, 0), 1))
+        }
+    }
 
     static func context(_ width: Int, _ height: Int) -> CGContext {
         CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,

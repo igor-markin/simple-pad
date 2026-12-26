@@ -569,6 +569,36 @@ final class DocumentTests {
         }
     }
 
+    /// The same colors as people with red-green color blindness see them.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) func simulatedContrast(_ name: NSAppearance.Name) {
+        var colors: [String: [Double]] = [:]
+        NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+            let all: [(String, NSColor)] = MainActor.assumeIsolated {
+                [("page", .textBackgroundColor), ("plate", TextLook.plate), ("text", TextLook.text), ("dim", TextLook.dim),
+                 ("blue", TextLook.blue), ("amber", TextLook.amber), ("value", TextLook.value)]
+            }
+            for (key, color) in all {
+                let c = color.usingColorSpace(.sRGB)!
+                colors[key] = [c.redComponent, c.greenComponent, c.blueComponent].map(Double.init)
+            }
+        }
+        for kind in ColorVision.kinds where kind.name != "No color at all" {
+            let light = colors.mapValues { ColorVision.luminance(ColorVision.seen($0, kind.matrix)) + 0.05 }
+            func ratio(_ a: String, _ b: String) -> Double { max(light[a]!, light[b]!) / min(light[a]!, light[b]!) }
+            let line = ["text", "dim", "blue", "amber", "value"].map { "\($0) \(String(format: "%.2f", ratio($0, "page")))" }.joined(separator: ", ")
+            fputs("SEEN \(name.rawValue) \(kind.name): \(line); amber on plate \(ratio("amber", "plate")), amber to dim \(ratio("amber", "dim")), amber to blue \(ratio("amber", "blue"))\n", stderr)
+            for key in ["text", "dim", "blue", "amber", "value"] { #expect(ratio(key, "page") >= 4.5, "\(kind.name) \(key)") }
+            #expect(ratio("amber", "plate") >= 4.5 && ratio("amber", "dim") >= 1.2, "\(kind.name)")
+            // Keys and strings: one stays clearly bluish, the other clearly yellowish (keys are also bold).
+            func blueness(_ key: String) -> Double {
+                let seen = ColorVision.seen(colors[key]!, kind.matrix)
+                return seen[2] - (seen[0] + seen[1]) / 2
+            }
+            fputs("SEEN blueness: blue \(blueness("blue")), amber \(blueness("amber"))\n", stderr)
+            #expect(blueness("blue") >= 0.2 && blueness("amber") <= -0.2, "\(kind.name)")
+        }
+    }
+
     // MARK: - Pairs
 
     @Test func marksPairs() async throws {
