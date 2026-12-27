@@ -9,6 +9,7 @@ A tiny native text editor for macOS. No settings, no plugins, no dependencies.
 - Line numbers, find and replace.
 - Highlighting of JSON and Markdown is made for color-blind people: bold, italic, underlines, plates and brightness carry the meaning, blue and amber only repeat it. Contrast is at least 4.5:1.
 - With the cursor next to a quote or a bracket, both ends of the pair stand on a strong plate.
+- Return in a Markdown list starts the next item: `-`, `*`, `+`, `1.` and checkboxes. Return in an empty item ends the list, ⇧Return is an ordinary new line.
 - `.txt` and new files count as Markdown, other files are shown as plain text.
 - ⇧⌘F formats JSON and Markdown. In Markdown it changes only spaces, blank lines and table widths. Invalid JSON is left as it is.
 - Asks which version to keep when another program changes an open file.
