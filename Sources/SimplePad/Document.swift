@@ -20,6 +20,10 @@ final class Document: NSDocument {
         return agrees
     }
 
+    /// Tests replace these two to leave Finder and the clipboard alone.
+    static var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    static var pasteboard = NSPasteboard.general
+
     var draftID = UUID()
     private(set) var editor: Editor?
     private var format = TextFormat()
@@ -68,13 +72,43 @@ final class Document: NSDocument {
         editor?.didShow()
     }
 
-    func closeFile() {
-        MainWindow.shared.select(self) // a question about a file is asked with that file on the screen
+    /// A file without unsaved text closes at once, without coming to the screen.
+    @objc func closeFile(_ sender: Any?) {
+        // A question about a file is asked with that file on the screen.
+        if needsDraft() || isDocumentEdited { MainWindow.shared.select(self) }
         canClose(withDelegate: self, shouldClose: #selector(document(_:shouldClose:contextInfo:)), contextInfo: nil)
     }
 
     @objc private func document(_ document: NSDocument, shouldClose: Bool, contextInfo: UnsafeMutableRawPointer?) {
         if shouldClose { close() }
+    }
+
+    /// Saves a file that may be not on the screen.
+    @objc func saveFile(_ sender: Any?) {
+        // Such a file is not watched for changes by other programs. Selecting it asks which version to keep.
+        if MainWindow.shared.current !== self, let fileURL, let diskDigest,
+           let data = try? Data(contentsOf: fileURL), Draft.digest(data) != diskDigest {
+            return MainWindow.shared.select(self)
+        }
+        save(sender)
+    }
+
+    @objc func revealInFinder(_ sender: Any?) {
+        if let fileURL { Self.reveal(fileURL) }
+    }
+
+    @objc func copyPath(_ sender: Any?) {
+        guard let path = fileURL?.path(percentEncoded: false) else { return }
+        Self.pasteboard.clearContents()
+        Self.pasteboard.setString(path, forType: .string)
+    }
+
+    /// Where the file is, or was if it is gone.
+    var path: String? { fileURL?.path(percentEncoded: false) ?? restoredName }
+
+    /// The folder of the file, from the home folder: ~/Dev/app.
+    var folder: String? {
+        path.map { (($0 as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath }
     }
 
     override var fileURL: URL? {
@@ -190,7 +224,7 @@ final class Document: NSDocument {
     }
 
     private func makeDraft() -> Draft {
-        Draft(id: draftID, path: fileURL?.path(percentEncoded: false) ?? restoredName, baseDigest: diskDigest,
+        Draft(id: draftID, path: path, baseDigest: diskDigest,
               format: format, text: editor?.content ?? initialText as NSString)
     }
 
@@ -211,11 +245,17 @@ final class Document: NSDocument {
     /// Opens a file of the last session that had no unsaved text.
     static func reopen(_ path: String, id: UUID) {
         let url = URL(filePath: path)
-        guard NSDocumentController.shared.document(for: url) == nil,
-              let document = try? Document(contentsOf: url, ofType: "public.plain-text") else { return }
+        guard NSDocumentController.shared.document(for: url) == nil else { return }
+        _ = try? open(url, id: id)
+    }
+
+    /// Reads a file and adds it to the list.
+    static func open(_ url: URL, id: UUID = UUID()) throws -> Document {
+        let document = try Document(contentsOf: url, ofType: "public.plain-text")
         document.draftID = id
         NSDocumentController.shared.addDocument(document)
         document.makeWindowControllers()
+        return document
     }
 
     /// Returns false if the draft had already been saved to its file.

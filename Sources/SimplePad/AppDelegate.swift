@@ -2,7 +2,7 @@ import AppKit
 import SimplePadCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Runs before the system opens files, so a file with a draft opens as that draft.
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -51,6 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showAbout(_ sender: Any?) { About.show() }
+    @objc func reopenClosedFile(_ sender: Any?) { MainWindow.shared.reopenClosedFile() }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(reopenClosedFile(_:)) || MainWindow.shared.canReopenClosedFile
+    }
     @objc func selectNextFile(_ sender: Any?) { MainWindow.shared.step(1) }
     @objc func selectPreviousFile(_ sender: Any?) { MainWindow.shared.step(-1) }
     @objc func makeTextBigger(_ sender: Any?) { TextLook.size += 1 }

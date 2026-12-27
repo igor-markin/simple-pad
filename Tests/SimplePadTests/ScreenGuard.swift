@@ -9,8 +9,10 @@ import Testing
 enum ScreenGuard {
     private(set) static var isInstalled = false
     private(set) static var attempts: [String] = []
+    /// The button that answers the next alert of the system instead of a person.
+    static var answer: String?
 
-    static func install() {
+    static func install() async {
         guard !isInstalled else { return }
         NSApp.setActivationPolicy(.prohibited)
 
@@ -47,11 +49,25 @@ enum ScreenGuard {
 
         for name in ["beginSheet:completionHandler:", "beginCriticalSheet:completionHandler:"] {
             replace(NSWindow.self, Selector((name)), { _, sheet, done in
+                if let title = answer, let button = button(title, in: sheet.contentView) {
+                    answer = nil
+                    let tag = button.tag
+                    RunLoop.main.perform { done?(tag) }
+                    return
+                }
                 blocked("sheet \(type(of: sheet))")
                 done?(NSApplication.ModalResponse.abort.rawValue)
             } as @convention(block) (NSWindow, NSWindow, (@convention(block) (Int) -> Void)?) -> Void)
         }
         isInstalled = true
+        // After some alerts and saves AppKit stops the main run loop. An app starts it again, but the
+        // process of the tests would end there without a word, so the tests get a loop that goes on.
+        await withCheckedContinuation { ready in
+            RunLoop.main.perform {
+                ready.resume()
+                while true { autoreleasepool { _ = RunLoop.main.run(mode: .default, before: .distantFuture) } }
+            }
+        }
     }
 
     /// True for the main window. The highlight of found text belongs to the find bar and fades in
@@ -61,6 +77,11 @@ enum ScreenGuard {
         let name = String(describing: type(of: window))
         if name != "_NSTextFinderOverlayWindow" { blocked("window \(name) “\(window.title)”") }
         return false
+    }
+
+    private static func button(_ title: String, in view: NSView?) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        return view?.subviews.lazy.compactMap { button(title, in: $0) }.first
     }
 
     private static func blocked(_ what: String) {
