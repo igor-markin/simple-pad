@@ -55,6 +55,28 @@ struct MarkdownTests {
         #expect(format("", .markdown) == "")
     }
 
+    @Test func returnInList() {
+        func next(_ line: String, at caret: Int? = nil) -> String? {
+            switch ListItem.onReturn(Array(line.utf16), caret: caret ?? line.utf16.count) {
+            case .next(let units): String(decoding: units, as: UTF16.self)
+            case .end: "end"
+            case nil: nil
+            }
+        }
+        for (line, expected) in [("- a", "\n- "), ("* שלום", "\n* "), ("+ a", "\n+ "), ("  - пункт", "\n  - "), ("\t-  a", "\n\t-  "),
+                                 ("1. a", "\n2. "), ("9) a", "\n10) "), ("09. a", "\n10. "), ("01. a", "\n02. "), ("0. a", "\n1. "),
+                                 ("- [ ] a", "\n- [ ] "), ("- [x] a", "\n- [ ] "), ("3. [X] a", "\n4. [ ] "), ("- [x](y)", "\n- "), ("- [a] b", "\n- "),
+                                 ("- **a**", "\n- "), ("-      a", "\n- "), ("- - a", "\n- "),
+                                 ("- ", "end"), ("  *   ", "end"), ("1. ", "end"), ("- [ ] ", "end"), ("- [x]", "end")] {
+            #expect(next(line) == expected, "\(line)")
+        }
+        for line in ["", "a", "-", "-a", "1.a", "1", "27.12 a", "--- ", "- - -", "* * *", "> - a", "# a", "999999999. a", "1234567890. a", "**a** b"] {
+            #expect(next(line) == nil, "\(line)")
+        }
+        #expect(next("- abc", at: 3) == "\n- " && next("- abc", at: 2) == "\n- ")
+        #expect(next("- abc", at: 1) == nil && next("- abc", at: 0) == nil && next("- [ ] a", at: 4) == nil)
+    }
+
     /// A text file without blank lines is a single paragraph; formatting it once took minutes.
     @Test(.timeLimit(.minutes(1))) func longParagraph() {
         let text = String(repeating: "one | two \nthree\n", count: 50_000)

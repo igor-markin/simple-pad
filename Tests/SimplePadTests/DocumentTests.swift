@@ -353,6 +353,81 @@ final class DocumentTests {
         new.close()
     }
 
+    /// Presses the real key, through the key bindings of the system.
+    func pressReturn(_ document: Document, shift: Bool = false) {
+        let window = MainWindow.shared.window!
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [], timestamp: 0,
+                                     windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                     charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        document.editor!.textView.keyDown(with: event)
+        endEvent()
+    }
+
+    @Test func returnContinuesList() throws {
+        for document in [try open("a.md", ""), try open("a.txt", ""), newDocument("")] {
+            MainWindow.shared.select(document) // keys go to the file on the screen
+            type("тест\n- один", into: document)
+            pressReturn(document)
+            type("два", into: document)
+            pressReturn(document)
+            #expect(document.text == "тест\n- один\n- два\n- ")
+            pressReturn(document) // an empty item ends the list
+            #expect(document.text == "тест\n- один\n- два\n")
+            #expect(document.editor!.textView.selectedRange().location == document.text.utf16.count)
+            pressReturn(document)
+            #expect(document.text == "тест\n- один\n- два\n\n")
+            type("1. a", into: document)
+            pressReturn(document, shift: true)
+            #expect(document.text.hasSuffix("\n1. a\n"))
+            document.close()
+        }
+    }
+
+    @Test func returnInListCanBeUndone() async throws {
+        let document = try open("a.md", "")
+        let view = document.editor!.textView
+        type("- [x] один", into: document)
+        pressReturn(document)
+        type("два", into: document)
+        #expect(document.text == "- [x] один\n- [ ] два")
+        document.undoManager?.undo()
+        #expect(document.text == "- [x] один\n- [ ] ")
+        document.undoManager?.undo()
+        #expect(document.text == "- [x] один")
+        document.undoManager?.redo()
+        pressReturn(document)
+        #expect(document.text == "- [x] один\n")
+        document.undoManager?.undo()
+        #expect(document.text == "- [x] один\n- [ ] ")
+        // In the middle the rest moves to the new item, and a selection is replaced.
+        view.setSelectedRange(NSRange(location: 8, length: 1))
+        pressReturn(document)
+        #expect(document.text == "- [x] од\n- [ ] н\n- [ ] ")
+        #expect(view.selectedRange() == NSRange(location: 15, length: 0))
+        #expect(document.saveDraftNow() && drafts().map(\.text) == [document.text])
+        document.close()
+    }
+
+    @Test func returnIsOrdinaryElsewhere() async throws {
+        for (name, text) in [("a.json", "- a"), ("a.log", "- a"), ("a.md", "```\n- a"), ("b.md", "- x\n\n~~~\n1. a"), ("c.md", "text")] {
+            let document = try open(name, text)
+            let view = document.editor!.textView
+            for waits in [false, true] { // before and after the kinds of lines are known
+                if waits { try await Task.sleep(for: .milliseconds(250)) }
+                let before = document.text
+                view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+                pressReturn(document)
+                #expect(document.text == text + "\n" + before.dropFirst(text.count), "\(name)")
+            }
+            document.close()
+        }
+        let document = try open("d.md", "```\ncode\n```\n- a") // after a block a list is a list again
+        document.editor!.textView.setSelectedRange(NSRange(location: 16, length: 0))
+        pressReturn(document)
+        #expect(document.text.hasSuffix("- a\n- "))
+        document.close()
+    }
+
     @Test func highlightFollowsTyping() async throws {
         let document = try open("a.md", "**bold**\n\n```\n**code**\n```\n")
         let storage = document.editor!.textView.textStorage!

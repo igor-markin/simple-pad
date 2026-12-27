@@ -91,6 +91,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         textView.textContainerInset = NSSize(width: 0, height: 6)
         textView.insertionPointColor = .textColor // the accent color may be too weak
         textView.delegate = self
+        textView.continuesList = { [weak self] in self?.continueList() ?? false }
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -245,6 +246,38 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         document?.textDidChange()
     }
 
+    // MARK: - Lists
+
+    /// Return in a Markdown list starts the next item, and in an empty item ends the list.
+    /// Returns false where it has to be an ordinary Return.
+    func continueList() -> Bool {
+        guard language == .markdown else { return false }
+        let selection = textView.selectedRange()
+        let index = lineIndex.line(at: selection.location), start = lineIndex.starts[index]
+        guard var line = lines(index..<index + 1) else { return false }
+        if line.last == 10 { line.removeLast() }
+        guard let action = ListItem.onReturn(line, caret: selection.location - start), !isCode(index) else { return false }
+        textView.breakUndoCoalescing() // so that undo takes back the marker alone
+        switch action {
+        case .next(let item): textView.insertText(String(decoding: item, as: UTF16.self), replacementRange: selection)
+        case .end where selection.length > 0: return false
+        case .end: textView.insertText("", replacementRange: NSRange(location: start, length: line.count))
+        }
+        textView.breakUndoCoalescing()
+        textView.scrollRangeToVisible(textView.selectedRange())
+        return true
+    }
+
+    /// Right after an edit the kinds of lines are not known yet, and only the text above matters.
+    private func isCode(_ line: Int) -> Bool {
+        if let lineKinds { return lineKinds[line] == .code || lineKinds[line] == .fence }
+        let end = line + 1 < lineIndex.count ? lineIndex.starts[line + 1] : storage.length
+        var units = [unichar](repeating: 0, count: end)
+        storage.mutableString.getCharacters(&units, range: NSRange(location: 0, length: end))
+        let kind = Syntax.lineKinds(units, starts: Array(lineIndex.starts[...line])).last
+        return kind == .code || kind == .fence
+    }
+
     // MARK: - Pairs
 
     func textViewDidChangeSelection(_ notification: Notification) { updatePair() }
@@ -379,6 +412,20 @@ final class TextView: NSTextView {
             }
             for index in pair { layout.addTemporaryAttributes(TextLook.pair, forCharacterRange: NSRange(location: index, length: 1)) }
         }
+    }
+
+    var continuesList: () -> Bool = { false }
+    private var isShiftDown = false
+
+    override func keyDown(with event: NSEvent) {
+        isShiftDown = event.modifierFlags.contains(.shift)
+        defer { isShiftDown = false }
+        super.keyDown(with: event)
+    }
+
+    /// Shift-Return is always an ordinary new line.
+    override func insertNewline(_ sender: Any?) {
+        if isShiftDown || !continuesList() { super.insertNewline(sender) }
     }
 
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
