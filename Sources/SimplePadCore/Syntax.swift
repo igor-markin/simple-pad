@@ -3,10 +3,11 @@ import Foundation
 public enum Language: Sendable {
     case plain, json, markdown
 
+    /// Notes are often Markdown whatever the name, so plain text files and new files without a name are too.
     public init(fileName: String?) {
         switch (fileName as NSString?)?.pathExtension.lowercased() {
         case "json": self = .json
-        case "md", "markdown": self = .markdown
+        case "md", "markdown", "txt", nil: self = .markdown
         default: self = .plain
         }
     }
