@@ -321,6 +321,38 @@ final class DocumentTests {
         document.close()
     }
 
+    /// Plain text files and new files count as Markdown; the name given at the first save decides anew.
+    @Test func textAndNewFilesAreMarkdown() async throws {
+        let text = "# Title\n\n- `code`   \n\n\n\nend\n"
+        func headingStyle(_ document: Document) async throws -> Int {
+            try await Task.sleep(for: .milliseconds(300))
+            return document.editor!.textView.textStorage!.attribute(TextLook.styleKey, at: 2, effectiveRange: nil) as? Int ?? -1
+        }
+        let heading = Int(Style([.strong, .name]).rawValue)
+        let format = NSMenuItem(title: "", action: #selector(Document.formatText(_:)), keyEquivalent: "")
+        for name in ["a.txt", "B.TXT"] {
+            let document = try open(name, text)
+            #expect(try await headingStyle(document) == heading && document.validateUserInterfaceItem(format))
+            #expect(!document.isDocumentEdited && disk(name) == text, "highlighting must not touch the file")
+            document.formatText(nil)
+            endEvent()
+            #expect(document.text == "# Title\n\n- `code`\n\nend\n")
+            document.close()
+        }
+        for name in ["a.log", "a.conf", "Makefile"] {
+            let document = try open(name, text)
+            #expect(try await headingStyle(document) <= 0 && !document.validateUserInterfaceItem(format))
+            document.close()
+        }
+        let new = newDocument(text)
+        #expect(try await headingStyle(new) == heading && new.validateUserInterfaceItem(format))
+        try await new.save(to: folder.appending(path: "new.txt"), ofType: type, for: .saveAsOperation)
+        #expect(try await headingStyle(new) == heading && disk("new.txt") == text)
+        try await new.save(to: folder.appending(path: "new.log"), ofType: type, for: .saveAsOperation)
+        #expect(try await headingStyle(new) <= 0 && disk("new.log") == text)
+        new.close()
+    }
+
     @Test func highlightFollowsTyping() async throws {
         let document = try open("a.md", "**bold**\n\n```\n**code**\n```\n")
         let storage = document.editor!.textView.textStorage!
@@ -698,8 +730,8 @@ final class DocumentTests {
         let samples = [
             ("lines-50MB.json", "[\n" + String(repeating: row + ",\n", count: 750_000) + "0]\n"),
             ("book-50MB.md", String(repeating: "# Title\n\nText **bold** and `code` [x](#a) текст.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n", count: 580_000)),
-            ("asbook-50MB.txt", String(repeating: "# Title\n\nText **bold** and `code` [x](#a) текст.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n", count: 580_000)),
-            ("plain-50MB.txt", "[\n" + String(repeating: row + ",\n", count: 750_000) + "0]\n"),
+            ("asbook-50MB.log", String(repeating: "# Title\n\nText **bold** and `code` [x](#a) текст.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n", count: 580_000)),
+            ("plain-50MB.log", "[\n" + String(repeating: row + ",\n", count: 750_000) + "0]\n"),
             ("text-50MB.txt", String(repeating: "Строка plain text שלום 1234567890\n", count: 1_150_000)),
             ("lines-5MB.json", "[\n" + String(repeating: row + ",\n", count: 64_000) + "0]\n"),
             ("latin-50MB.txt", String(repeating: "Строка plain text 1234567890 and more\n", count: 1_150_000)),

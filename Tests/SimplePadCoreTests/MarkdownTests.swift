@@ -55,6 +55,12 @@ struct MarkdownTests {
         #expect(format("", .markdown) == "")
     }
 
+    /// A text file without blank lines is a single paragraph; formatting it once took minutes.
+    @Test(.timeLimit(.minutes(1))) func longParagraph() {
+        let text = String(repeating: "one | two \nthree\n", count: 50_000)
+        #expect(format(text, .markdown) == String(repeating: "one | two\nthree\n", count: 50_000))
+    }
+
     /// The system Markdown parser must see the same document before and after formatting.
     @Test(arguments: 0..<8) func random(_ seed: UInt64) throws {
         var random = Seeded(state: seed)

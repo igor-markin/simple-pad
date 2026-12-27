@@ -162,8 +162,10 @@ struct MarkdownTable {
 
     init?(lines: [ArraySlice<UInt16>], kinds: [LineKind], at start: Int) {
         guard start + 1 < lines.count, kinds[start] == .text, kinds[start + 1] == .text,
-              !Self.continuesBlock(lines, kinds, start), let header = Row(lines[start]), !header.isRuler,
-              let ruler = Row(lines[start + 1]), ruler.isRuler, header.cells.count == ruler.cells.count else { return nil }
+              let header = Row(lines[start]), !header.isRuler,
+              let ruler = Row(lines[start + 1]), ruler.isRuler, header.cells.count == ruler.cells.count,
+              // Last, because it looks back over the whole paragraph, and a text file may be a single one.
+              !Self.continuesBlock(lines, kinds, start) else { return nil }
         rows = [header, ruler]
         var i = start + 2
         while i < lines.count, kinds[i] == .text, let row = Row(lines[i]),
