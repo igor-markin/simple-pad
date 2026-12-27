@@ -9,9 +9,9 @@ final class DocumentTests {
     let folder: URL
     let type = "public.plain-text"
 
-    init() throws {
+    init() async throws {
         _ = NSApplication.shared
-        ScreenGuard.install()
+        await ScreenGuard.install()
         Alerts.show = { alert, _, answer in
             Issue.record("Unexpected alert: \(alert.messageText)\n\(alert.informativeText)")
             answer(-1)
@@ -21,6 +21,8 @@ final class DocumentTests {
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
         for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
         newWindow()
+        Document.reveal = { _ in Issue.record("Unexpected visit to Finder") }
+        Document.pasteboard = .withUniqueName()
         Document.askVersion = { _, _ in Issue.record("Unexpected question about versions") }
         let fonts = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Resources/Fonts").standardizedFileURL
         for face in ["Regular", "Bold", "Italic", "BoldItalic"] {
@@ -72,7 +74,7 @@ final class DocumentTests {
         return MainWindow.shared.documents
     }
 
-    var names: [String] { MainWindow.shared.documents.map(MainWindow.shared.title) }
+    var names: [String] { MainWindow.shared.documents.map(\.displayName) }
 
     /// AppKit closes the files one by one on the way out, even when nothing is unsaved.
     @Test(arguments: [false, true]) func quittingKeepsTheList(edited: Bool) throws {
@@ -427,7 +429,9 @@ final class DocumentTests {
 
         try FileManager.default.createDirectory(at: folder.appending(path: "sub"), withIntermediateDirectories: true)
         let same = try open("sub/a.txt", "three")
-        #expect(names == ["a.txt — \(folder.lastPathComponent)", "b.txt", "a.txt — sub"])
+        #expect(names == ["a.txt", "b.txt", "a.txt"])
+        let home = (folder.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
+        #expect((0..<3).map { cell($0).folder.stringValue } == [home, home, home + "/sub"])
         first.close()
         #expect(names == ["b.txt", "a.txt"] && window.current === same)
         same.close()
@@ -445,6 +449,164 @@ final class DocumentTests {
         endEvent()
         #expect(names == ["a.txt"])
         #expect(!NSDocumentController.shared.documents.contains(second))
+    }
+
+    /// The cell of a row, laid out as on the screen.
+    func cell(_ row: Int) -> FileCell {
+        MainWindow.shared.window!.contentView!.layoutSubtreeIfNeeded()
+        return MainWindow.shared.list.view(atColumn: 0, row: row, makeIfNecessary: true) as! FileCell
+    }
+
+    func newDocument(_ text: String) -> Document {
+        let document = Document()
+        NSDocumentController.shared.addDocument(document)
+        document.makeWindowControllers()
+        document.showWindows()
+        if !text.isEmpty { type(text, into: document) }
+        return document
+    }
+
+    @Test func crossClosesFileWithoutShowingIt() throws {
+        let first = try open("a.txt", "one"), second = try open("b.txt", "two")
+        let window = MainWindow.shared
+        #expect(cell(0).closeButton.isHidden && cell(1).closeButton.isHidden)
+        let row = window.list.rowView(atRow: 0, makeIfNecessary: true) as! FileRow
+        row.isHovered = true
+        #expect(!cell(0).closeButton.isHidden && cell(1).closeButton.isHidden)
+        let button = cell(0).closeButton, content = window.window!.contentView!
+        let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        #expect(content.hitTest(content.superview!.convert(center, from: nil)) === button, "a click must reach the cross")
+        nonisolated(unsafe) var switches = 0
+        let watch = window.observe(\.document) { _, _ in switches += 1 }
+        cell(0).closeButton.performClick(nil)
+        endEvent()
+        watch.invalidate()
+        #expect(names == ["b.txt"] && window.current === second && switches == 0)
+        #expect(!NSDocumentController.shared.documents.contains(first))
+        #expect(disk("a.txt") == "one")
+    }
+
+    /// The question of the system about unsaved text, with each of its answers.
+    @Test(arguments: ["Save", "Don’t Save", "Cancel"]) func crossAsksAboutUnsavedText(answer: String) async throws {
+        let first = try open("a.txt", "one")
+        type("new ", into: first)
+        let second = try open("b.txt", "two")
+        #expect(cell(0).mark.stringValue == "●" && cell(1).mark.stringValue == "")
+        ScreenGuard.answer = answer
+        defer { ScreenGuard.answer = nil }
+        cell(0).closeButton.performClick(nil)
+        let isShown = MainWindow.shared.current === first
+        #expect(isShown && names.count == 2, "the question comes with its file on the screen")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(ScreenGuard.answer == nil, "nobody asked")
+        #expect(names == (answer == "Cancel" ? ["a.txt", "b.txt"] : ["b.txt"]))
+        #expect(disk("a.txt") == (answer == "Save" ? "new one" : "one"))
+        #expect(first.text == "new one" && second.text == "two")
+        if answer == "Cancel" { #expect(first.isDocumentEdited && first.saveDraftNow() && drafts().map(\.text) == ["new one"]) }
+        for document in MainWindow.shared.documents { document.close() }
+    }
+
+    @Test func closedFilesReopenFromTheLast() throws {
+        let window = MainWindow.shared
+        #expect(!window.canReopenClosedFile)
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] { _ = try open(name, name) }
+        newDocument("").close() // it never was a file, so there is nothing to bring back
+        for document in window.documents { document.close() }
+        #expect(names.isEmpty && window.canReopenClosedFile)
+        try FileManager.default.removeItem(at: folder.appending(path: "c.txt"))
+        var alerts: [String] = []
+        Alerts.show = { alert, _, answer in
+            alerts.append(alert.messageText)
+            answer(0)
+        }
+        window.reopenClosedFile()
+        #expect(names == ["d.txt"] && window.current?.text == "d.txt" && window.window!.isVisible)
+        window.reopenClosedFile()
+        #expect(names == ["d.txt"] && alerts == ["“c.txt” could not be opened"])
+        _ = try open("b.txt", "b.txt") // already open, so the next one comes back
+        window.reopenClosedFile()
+        #expect(names == ["d.txt", "b.txt", "a.txt"] && window.current?.displayName == "a.txt")
+        #expect(!window.canReopenClosedFile)
+        // Quitting closes the files too, but not on purpose.
+        #expect(AppDelegate().applicationShouldTerminate(NSApp) == .terminateNow)
+        for document in window.documents { document.close() }
+        #expect(!window.canReopenClosedFile)
+    }
+
+    @Test func menuActsOnItsFileOnly() async throws {
+        let first = try open("a b.txt", "one"), second = try open("b.txt", "two")
+        type("new ", into: second)
+        MainWindow.shared.select(first)
+        type("x", into: first)
+        let untitled = newDocument("text")
+        func press(_ title: String, _ document: Document) {
+            let item = MainWindow.shared.fileMenu(document).first { $0.title == title }!
+            #expect(NSApp.sendAction(item.action!, to: item.target, from: item))
+        }
+        func enabled(_ document: Document) -> [String] {
+            MainWindow.shared.fileMenu(document).filter { $0.isEnabled && !$0.isSeparatorItem }.map(\.title)
+        }
+        #expect(enabled(first) == ["Close", "Save", "Reveal in Finder", "Copy Path"])
+        #expect(enabled(untitled) == ["Close", "Save"])
+        #expect(cell(2).folder.stringValue == "Not saved yet")
+
+        press("Save", second)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(disk("b.txt") == "new two" && !second.isDocumentEdited)
+        #expect(disk("a b.txt") == "one" && first.isDocumentEdited)
+        press("Copy Path", first)
+        #expect(Document.pasteboard.string(forType: .string) == folder.path(percentEncoded: false) + "/a b.txt")
+        var revealed: [URL] = []
+        Document.reveal = { revealed.append($0) }
+        press("Reveal in Finder", first)
+        #expect(revealed == [first.fileURL])
+        press("Close", second)
+        endEvent()
+        #expect(MainWindow.shared.documents == [first, untitled] && MainWindow.shared.current === untitled)
+        for document in [first, untitled] { document.close() }
+    }
+
+    @Test func pathsBeginAtTheHomeFolder() throws {
+        let document = try open("a.txt", "one")
+        for (path, folder) in [("/Dev/app/config/a.txt", "~/Dev/app/config"), ("/a.txt", "~")] {
+            document.fileURL = URL(filePath: NSHomeDirectory() + path) // nothing is written there
+            #expect(document.folder == folder)
+        }
+        document.fileURL = URL(filePath: "/etc/hosts")
+        #expect(document.folder == "/etc")
+        document.close()
+    }
+
+    @Test func rightClickFindsTheFileUnderThePointer() throws {
+        let first = try open("a.txt", "one"), second = try open("b.txt", "two")
+        let list = MainWindow.shared.list
+        MainWindow.shared.window!.contentView!.layoutSubtreeIfNeeded()
+        func targets(at point: NSPoint) -> [Document?] {
+            let event = NSEvent.mouseEvent(with: .rightMouseDown, location: list.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                                           windowNumber: list.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            guard let menu = list.menu(for: event) else { return [] }
+            MainWindow.shared.menuNeedsUpdate(menu)
+            return menu.items.filter { !$0.isSeparatorItem }.map { $0.target as? Document }
+        }
+        let row = list.rect(ofRow: 0)
+        #expect(targets(at: NSPoint(x: row.midX, y: row.midY)) == [first, first, first, first])
+        #expect(targets(at: NSPoint(x: row.midX, y: list.rect(ofRow: 1).maxY + 40)).isEmpty)
+        #expect(MainWindow.shared.current === second)
+    }
+
+    /// Another program changed a file that is not on the screen: Save must not write over it.
+    @Test func menuSaveKeepsChangesOfOthers() async throws {
+        let first = try open("a.txt", "one")
+        type("mine ", into: first)
+        _ = try open("b.txt", "two")
+        try Data("theirs".utf8).write(to: folder.appending(path: "a.txt"))
+        var asked: [Document] = []
+        Document.askVersion = { document, _ in asked.append(document) }
+        first.saveFile(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(asked == [first] && MainWindow.shared.current === first)
+        #expect(disk("a.txt") == "theirs" && first.text == "mine one")
+        first.close()
     }
 
     @Test func fileListComesBack() async throws {
@@ -778,5 +940,27 @@ final class DocumentTests {
             fputs("SHEET \(appearance.rawValue): largest change of a pixel \(sheet.changes)\n", stderr)
             try sheet.png.write(to: out.appending(path: appearance == .aqua ? "vision-light.png" : "vision-dark.png"))
         }
+
+        // The sidebar: files with one name, unsaved ones, one under the pointer.
+        // The files are in the temporary folder, only the shown paths are changed.
+        for document in MainWindow.shared.documents where document !== settings { document.close() }
+        settings.fileURL = URL(filePath: NSHomeDirectory() + "/Dev/app/settings.json")
+        for (name, path) in [("1", "Dev/simple-pad/README.md"), ("2", "Documents/Работа/Проекты/2026/Отчёты/README.md"),
+                             ("3", "Library/Application Support/app/settings.json")] {
+            try open(name, "").fileURL = URL(filePath: NSHomeDirectory() + "/" + path)
+        }
+        let note = newDocument("new")
+        window.setContentSize(NSSize(width: 760, height: 470))
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            MainWindow.shared.select(settings)
+            try await Task.sleep(for: .milliseconds(500))
+            (MainWindow.shared.list.rowView(atRow: 2, makeIfNecessary: true) as! FileRow).isHovered = true
+            let view = window.contentView!.superview!
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])!.write(to: out.appending(path: "sidebar-\(name).png"))
+        }
+        note.close()
     }
 }

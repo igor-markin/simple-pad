@@ -16,6 +16,7 @@ enum MainMenu {
         menu.addItem(submenu("File", [
             item("New", #selector(NSDocumentController.newDocument(_:)), "n"),
             item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"),
+            item("Reopen Closed File", #selector(AppDelegate.reopenClosedFile(_:)), "t", [.command, .shift]),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
             item("Save", #selector(NSDocument.save(_:)), "s"),

@@ -3,7 +3,8 @@
 A tiny native text editor for macOS. No settings, no plugins, no dependencies.
 
 - Opens ordinary files. A file changes only when you press ⌘S.
-- One window: open files on the left, a centered column of text on the right. A bold name with a bar beside it is the file on the screen, ● marks unsaved text.
+- One window: open files on the left, a centered column of text on the right. A bold name with a bar beside it is the file on the screen, ● marks unsaved text, the second line is the folder of the file.
+- ✕ appears at a file under the pointer and closes it. Unsaved text is never dropped without a question. A right click on a file offers Close, Save, Reveal in Finder and Copy Path.
 - Unsaved text goes to a draft within about half a second, in files over a million characters within up to five seconds. Drafts and the list of open files come back at the next launch, even after a crash.
 - Line numbers, find and replace.
 - Highlighting of JSON and Markdown is made for color-blind people: bold, italic, underlines, plates and brightness carry the meaning, blue and amber only repeat it. Contrast is at least 4.5:1.
@@ -28,6 +29,7 @@ swift test
 | ------- | -------------------- |
 | ⌘N, ⌘O  | New file, open       |
 | ⌘W      | Close the file       |
+| ⇧⌘T     | Reopen closed file   |
 | ⌃⇥, ⌃⇧⇥ | Next, previous file  |
 | ⌘F, ⌥⌘F | Find, replace        |
 | ⌘G, ⇧⌘G | Next, previous match |
