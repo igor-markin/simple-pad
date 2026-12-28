@@ -77,6 +77,45 @@ struct MarkdownTests {
         #expect(next("- abc", at: 1) == nil && next("- abc", at: 0) == nil && next("- [ ] a", at: 4) == nil)
     }
 
+    @Test func tabInList() {
+        /// `lines` selects lines of the text; without it, the last one.
+        func shift(_ text: String, _ lines: Range<Int>? = nil, back: Bool = false) -> String? {
+            let all = text.components(separatedBy: "\n"), lines = lines ?? all.count - 1..<all.count
+            let kinds = Syntax.lineKinds(units(text), starts: all.indices.map { all[..<$0].reduce(0) { $0 + $1.utf16.count + 1 } })
+            func line(_ index: Int) -> (units: ArraySlice<UInt16>, isCode: Bool) { (units(all[index] + "\n")[...], kinds[index] == .code) }
+            guard let changes = ListItem.shift(lines.map(line), deeper: !back, above: { $0 < lines.lowerBound ? line(lines.lowerBound - 1 - $0) : nil })
+            else { return nil }
+            var result = all.map { units($0) }
+            for change in changes { result[lines.lowerBound + change.line].replaceSubrange(0..<change.length, with: change.text) }
+            return result.map { String(units: $0) }.joined(separator: "\n")
+        }
+        for (text, deeper) in [("- a\n- b", "- a\n  - b"), ("- a\n- ", "- a\n  - "), ("* א\n* ב", "* א\n  * ב"), ("- [ ] a\n- [x] b", "- [ ] a\n  - [x] b"),
+                               ("1. a\n2. b", "1. a\n   1. b"), ("9. a\n10. b", "9. a\n   1. b"), ("10) a\n11) b", "10) a\n    1) b"),
+                               ("1. a\n   1. b\n2. c", "1. a\n   1. b\n   2. c"), ("- a\n    - b\n- c", "- a\n    - b\n    - c"),
+                               ("- a\n  - b\n    - c\n- d", "- a\n  - b\n    - c\n  - d"), ("- a\n\t- b\n- c", "- a\n\t- b\n\t- c"),
+                               ("\t- a\n\t- b", "\t- a\n\t\t- b"), ("- a\n\n- b", "- a\n\n  - b"), ("- a\ntext\n- b", "- a\ntext\n  - b"),
+                               ("- a\n  ```\n  - x\n  ```\n- b", "- a\n  ```\n  - x\n  ```\n  - b"), ("1. a\n   - x\n2. b", "1. a\n   - x\n   1. b")] {
+            #expect(shift(text) == deeper, "\(text.debugDescription)")
+        }
+        for (text, back) in [("- a\n  - b", "- a\n- b"), ("1. a\n   1. b", "1. a\n2. b"), ("- a\n\t- b", "- a\n- b"), ("  - a", "- a"), ("   3. a", "3. a"),
+                             ("- a\n  - b\n    - c", "- a\n  - b\n  - c"), ("1. a\n2. b\n   - x\n   - y", "1. a\n2. b\n   - x\n- y")] {
+            #expect(shift(text, back: true) == back, "\(text.debugDescription)")
+        }
+        // Nothing to go under, or nowhere to go back.
+        for text in ["- a", "- a\n  - b", "text\n- a", "- a\n\ntext\n- b", "- a\n\n# H\n- b", "- a\n\n---\n- b", "```\n- a\n```\n- b"] {
+            #expect(shift(text) == text, "\(text.debugDescription)")
+        }
+        #expect(shift("- a", back: true) == "- a")
+        for text in ["", "text", "- a\ntext", "---", "> - a", "```\n- a", "-a"] { #expect(shift(text) == nil && shift(text, back: true) == nil, "\(text)") }
+
+        // Several lines move together; blank lines and text at the edge stay.
+        #expect(shift("- a\n- b\n  - c\n\n  text\n- d", 1..<6) == "- a\n  - b\n    - c\n\n    text\n  - d")
+        #expect(shift("1. a\n2. b\n3. c\n4. d", 1..<4) == "1. a\n   1. b\n   2. c\n   3. d")
+        #expect(shift("1. a\n   1. b\n   2. c", 1..<3, back: true) == "1. a\n2. b\n3. c")
+        #expect(shift("- a\n  - b\n- c", 1..<3, back: true) == "- a\n- b\n- c")
+        #expect(shift("- a\n- b\ntext", 1..<3) == "- a\n  - b\ntext")
+    }
+
     /// A text file without blank lines is a single paragraph; formatting it once took minutes.
     @Test(.timeLimit(.minutes(1))) func longParagraph() {
         let text = String(repeating: "one | two \nthree\n", count: 50_000)

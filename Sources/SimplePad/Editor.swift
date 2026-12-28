@@ -92,6 +92,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         textView.insertionPointColor = .textColor // the accent color may be too weak
         textView.delegate = self
         textView.continuesList = { [weak self] in self?.continueList() ?? false }
+        textView.shiftsList = { [weak self] in self?.shiftList(deeper: $0) ?? false }
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -268,14 +269,89 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         return true
     }
 
-    /// Right after an edit the kinds of lines are not known yet, and only the text above matters.
+    /// Tab moves the selected items of a Markdown list one level deeper and Shift-Tab moves them back.
+    /// Returns false where it has to be an ordinary Tab.
+    func shiftList(deeper: Bool) -> Bool {
+        guard language == .markdown else { return false }
+        let selection = textView.selectedRange()
+        let first = lineIndex.line(at: selection.location)
+        // A selection that ends at the start of a line does not include that line.
+        let last = selection.length == 0 ? first : lineIndex.line(at: selection.upperBound - 1)
+        guard let units = lines(first..<last + 1) else { return false }
+        let start = lineIndex.starts[first], starts = lineIndex.starts[first...last].map { $0 - start }
+        let parts = zip(starts, starts.dropFirst() + [units.count]).map { units[$0..<$1] }
+        // The kinds take a pass over the text, so an ordinary Tab does not ask for them.
+        guard parts.contains(where: ListItem.isItem) else { return false }
+        let kinds = kinds(through: last)
+        let selected = parts.enumerated().map { (units: $1, isCode: kinds[first + $0] == .code) }
+        let changes = ListItem.shift(selected, deeper: deeper) { distance in
+            let line = first - 1 - distance
+            guard line >= 0, let units = lines(line..<line + 1) else { return nil }
+            return (units[...], kinds[line] == .code)
+        }
+        guard let changes else { return false }
+        guard let head = changes.first, let tail = changes.last else { return true }
+
+        // One replacement for everything, with the look of the text as it is.
+        let range = NSRange(start + starts[head.line]..<start + starts[tail.line] + tail.length)
+        let part = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        for change in changes.reversed() {
+            part.replaceCharacters(in: NSRange(location: starts[change.line] - starts[head.line], length: change.length),
+                                   with: NSAttributedString(string: String(decoding: change.text, as: UTF16.self), attributes: baseAttributes))
+        }
+        /// The same place in the text; in the indentation, the same distance from the text.
+        func moved(_ position: Int) -> Int {
+            var delta = 0
+            for change in changes {
+                let line = start + starts[change.line]
+                if position < line || (position == line && selection.length > 0) { break }
+                if position < line + change.length { return line + delta + max(0, change.text.count - (line + change.length - position)) }
+                delta += change.text.count - change.length
+            }
+            return position + delta
+        }
+        let caret = NSRange(moved(selection.location)..<moved(selection.upperBound))
+        textView.breakUndoCoalescing()
+        guard textView.shouldChangeText(in: range, replacementString: part.string) else { return true }
+        storage.replaceCharacters(in: range, with: part)
+        textView.didChangeText()
+        textView.breakUndoCoalescing()
+        textView.setSelectedRange(caret)
+        textView.scrollRangeToVisible(caret)
+        return true
+    }
+
     private func isCode(_ line: Int) -> Bool {
-        if let lineKinds { return lineKinds[line] == .code || lineKinds[line] == .fence }
+        let kind = kinds(through: line)[line]
+        return kind == .code || kind == .fence
+    }
+
+    /// Right after an edit the kinds of lines are not known yet, and only the text above matters.
+    private func kinds(through line: Int) -> [LineKind] {
+        if let lineKinds { return lineKinds }
         let end = line + 1 < lineIndex.count ? lineIndex.starts[line + 1] : storage.length
         var units = [unichar](repeating: 0, count: end)
         storage.mutableString.getCharacters(&units, range: NSRange(location: 0, length: end))
-        let kind = Syntax.lineKinds(units, starts: Array(lineIndex.starts[...line])).last
-        return kind == .code || kind == .fence
+        return Syntax.lineKinds(units, starts: Array(lineIndex.starts[...line]))
+    }
+
+    // MARK: - Lines
+
+    /// The number of the line with the cursor, from 1.
+    var currentLine: Int { lineIndex.line(at: textView.selectedRange().location) + 1 }
+
+    /// Puts the cursor at the start of the line, in the middle of the window. A number after the end means the last line.
+    func goToLine(_ number: Int) {
+        let start = lineIndex.starts[min(max(number, 1), lineIndex.count) - 1]
+        let range = NSRange(location: start, length: 0)
+        textView.setSelectedRange(range)
+        textView.scrollRangeToVisible(range) // lays out the text there
+        let glyph = layout.glyphIndexForCharacter(at: min(start, max(0, storage.length - 1)))
+        guard storage.length > 0 else { return }
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let height = scrollView.contentView.bounds.height
+        textView.scroll(NSPoint(x: 0, y: max(0, line.midY + textView.textContainerOrigin.y - height / 2)))
+        textView.scrollRangeToVisible(range)
     }
 
     // MARK: - Pairs
@@ -415,6 +491,7 @@ final class TextView: NSTextView {
     }
 
     var continuesList: () -> Bool = { false }
+    var shiftsList: (_ deeper: Bool) -> Bool = { _ in false }
     private var isShiftDown = false
 
     override func keyDown(with event: NSEvent) {
@@ -426,6 +503,14 @@ final class TextView: NSTextView {
     /// Shift-Return is always an ordinary new line.
     override func insertNewline(_ sender: Any?) {
         if isShiftDown || !continuesList() { super.insertNewline(sender) }
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if !shiftsList(true) { super.insertTab(sender) }
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        if !shiftsList(false) { super.insertBacktab(sender) }
     }
 
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
