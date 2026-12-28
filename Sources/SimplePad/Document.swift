@@ -345,6 +345,18 @@ final class Document: NSDocument {
         editor.applyFormatted(result)
     }
 
+    @objc func goToLine(_ sender: Any?) {
+        guard let editor, let window = windowForSheet else { return }
+        let field = NSTextField(string: String(editor.currentLine))
+        field.frame.size = NSSize(width: 230, height: 24)
+        field.setAccessibilityLabel("Line number")
+        Alerts.show("Go to Line", "", buttons: ["Go", "Cancel"], field: field, on: window) { answer in
+            guard answer == 0 else { return }
+            guard let line = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) else { return NSSound.beep() }
+            editor.goToLine(line)
+        }
+    }
+
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(formatText(_:)) { return language != .plain }
         return super.validateUserInterfaceItem(item)

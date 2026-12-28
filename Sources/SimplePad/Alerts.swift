@@ -13,12 +13,16 @@ enum Alerts {
         }
     }
 
-    static func show(_ message: String, _ details: String, buttons: [String] = [], on window: NSWindow? = nil,
+    static func show(_ message: String, _ details: String, buttons: [String] = [], field: NSTextField? = nil, on window: NSWindow? = nil,
                      answer: @escaping (Int) -> Void = { _ in }) {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = details
         for button in buttons { alert.addButton(withTitle: button) }
+        if let field {
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+        }
         show(alert, window, answer)
     }
 }

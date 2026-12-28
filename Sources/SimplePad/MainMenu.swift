@@ -2,7 +2,11 @@ import AppKit
 
 @MainActor
 enum MainMenu {
+    private static let recentFiles = RecentFiles()
+
     static func make() -> NSMenu {
+        let recent = submenu("Open Recent", [])
+        recent.submenu!.delegate = recentFiles
         let menu = NSMenu()
         menu.addItem(submenu("SimplePad", [
             item("About SimplePad", #selector(AppDelegate.showAbout(_:))),
@@ -16,6 +20,7 @@ enum MainMenu {
         menu.addItem(submenu("File", [
             item("New", #selector(NSDocumentController.newDocument(_:)), "n"),
             item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"),
+            recent,
             item("Reopen Closed File", #selector(AppDelegate.reopenClosedFile(_:)), "t", [.command, .shift]),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
@@ -35,6 +40,7 @@ enum MainMenu {
             find("Find and Replace…", "f", .showReplaceInterface, [.command, .option]),
             find("Find Next", "g", .nextMatch),
             find("Find Previous", "g", .previousMatch, [.command, .shift]),
+            item("Go to Line…", #selector(Document.goToLine(_:)), "l"),
             .separator(),
             item("Format", #selector(Document.formatText(_:)), "f", [.command, .shift]),
         ]))
@@ -48,15 +54,14 @@ enum MainMenu {
             item("Smaller", #selector(AppDelegate.makeTextSmaller(_:)), "-"),
             .separator(),
         ]))
-        let window = submenu("Window", [
+        menu.addItem(submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
             .separator(),
             item("Next File", #selector(AppDelegate.selectNextFile(_:)), "\t", .control),
             item("Previous File", #selector(AppDelegate.selectPreviousFile(_:)), "\u{19}", [.control, .shift]),
-        ])
-        menu.addItem(window)
-        NSApp.windowsMenu = window.submenu
+        ]))
+        menu.addItem(submenu("Help", [item("Keyboard Shortcuts", #selector(AppDelegate.showShortcuts(_:)), "/")]))
         return menu
     }
 

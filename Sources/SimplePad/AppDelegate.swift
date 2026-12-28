@@ -10,7 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if hasVisibleWindows || MainWindow.shared.documents.isEmpty { return true }
+        // Another window, such as the list of shortcuts, does not count.
+        if MainWindow.shared.window?.isVisible == true || MainWindow.shared.documents.isEmpty { return true }
         MainWindow.shared.show()
         return false
     }
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func showAbout(_ sender: Any?) { About.show() }
+    @objc func showShortcuts(_ sender: Any?) { Shortcuts.show() }
     @objc func reopenClosedFile(_ sender: Any?) { MainWindow.shared.reopenClosedFile() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         item.action != #selector(reopenClosedFile(_:)) || MainWindow.shared.canReopenClosedFile

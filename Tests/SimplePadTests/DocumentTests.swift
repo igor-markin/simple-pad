@@ -102,6 +102,7 @@ final class DocumentTests {
             { panel.orderFrontRegardless() },
             { NSApp.presentError(CocoaError(.fileNoSuchFile)) },
             { About.show() },
+            { Shortcuts.show() },
         ] as [@MainActor () -> Void] {
             let before = ScreenGuard.attempts.count
             withKnownIssue { attempt() }
@@ -354,11 +355,14 @@ final class DocumentTests {
     }
 
     /// Presses the real key, through the key bindings of the system.
-    func pressReturn(_ document: Document, shift: Bool = false) {
+    func pressReturn(_ document: Document, shift: Bool = false) { press("\r", 36, document, shift: shift) }
+    func pressTab(_ document: Document, shift: Bool = false) { press(shift ? "\u{19}" : "\t", 48, document, shift: shift) }
+
+    func press(_ key: String, _ code: UInt16, _ document: Document, shift: Bool) {
         let window = MainWindow.shared.window!
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [], timestamp: 0,
-                                     windowNumber: window.windowNumber, context: nil, characters: "\r",
-                                     charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+                                     windowNumber: window.windowNumber, context: nil, characters: key,
+                                     charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
         document.editor!.textView.keyDown(with: event)
         endEvent()
     }
@@ -426,6 +430,160 @@ final class DocumentTests {
         pressReturn(document)
         #expect(document.text.hasSuffix("- a\n- "))
         document.close()
+    }
+
+    @Test func tabMovesListItems() async throws {
+        for document in [try open("a.md", ""), try open("a.txt", ""), newDocument("")] {
+            MainWindow.shared.select(document)
+            let view = document.editor!.textView
+            type("1. один\n2. שתיים", into: document)
+            pressTab(document)
+            #expect(document.text == "1. один\n   1. שתיים")
+            #expect(view.selectedRange() == NSRange(location: 19, length: 0))
+            pressTab(document) // there is nothing to go under
+            #expect(document.text == "1. один\n   1. שתיים")
+            pressReturn(document)
+            type("three", into: document)
+            pressTab(document, shift: true)
+            #expect(document.text == "1. один\n   1. שתיים\n2. three")
+            #expect(view.selectedRange().location == document.text.utf16.count)
+            document.undoManager?.undo()
+            #expect(document.text == "1. один\n   1. שתיים\n   2. three")
+            document.undoManager?.redo()
+            #expect(document.text == "1. один\n   1. שתיים\n2. three")
+            // The selection stays on the same text.
+            view.setSelectedRange((document.text as NSString).range(of: "שתיים\n2. thr"))
+            pressTab(document, shift: true)
+            #expect(document.text == "1. один\n2. שתיים\n2. three")
+            #expect((document.text as NSString).substring(with: view.selectedRange()) == "שתיים\n2. thr")
+            #expect(document.saveDraftNow() && drafts().contains { $0.text == document.text })
+            document.close()
+        }
+    }
+
+    @Test func tabKeepsTheLook() async throws {
+        let document = try open("a.md", "- a\n- **bold**\n- c")
+        let view = document.editor!.textView
+        try await Task.sleep(for: .milliseconds(300))
+        view.setSelectedRange(NSRange(location: 4, length: 11)) // ends at the start of a line
+        pressTab(document)
+        #expect(document.text == "- a\n  - **bold**\n- c")
+        let place = (document.text as NSString).range(of: "bold").location
+        #expect(view.textStorage!.attribute(TextLook.styleKey, at: place, effectiveRange: nil) as? Int == Int(Style.strong.rawValue))
+        #expect(view.selectedRange() == NSRange(location: 4, length: 13))
+        document.close()
+    }
+
+    @Test func tabIsOrdinaryElsewhere() async throws {
+        for (name, text) in [("a.json", "- a"), ("a.log", "- a\n- b"), ("a.md", "```\n- a\n- b"), ("c.md", "text"), ("d.md", "- a\n\n~~~\n- b")] {
+            let document = try open(name, text)
+            for (count, waits) in [false, true].enumerated() { // before and after the kinds of lines are known
+                if waits { try await Task.sleep(for: .milliseconds(250)) }
+                document.editor!.textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+                pressTab(document)
+                #expect(document.text == text + String(repeating: "\t", count: count + 1), "\(name)")
+            }
+            document.close()
+        }
+    }
+
+    @Test func goesToLine() throws {
+        let document = try open("a.log", (1...3000).map { "line \($0)" }.joined(separator: "\n"))
+        let view = document.editor!.textView
+        MainWindow.shared.window!.contentView!.layoutSubtreeIfNeeded()
+        func go(_ answer: String, button: Int = 0) -> String {
+            var shown = ""
+            Alerts.show = { alert, window, reply in
+                #expect(window === MainWindow.shared.window && alert.buttons.map(\.title) == ["Go", "Cancel"])
+                let field = alert.accessoryView as! NSTextField
+                #expect(alert.window.initialFirstResponder === field)
+                shown = field.stringValue
+                field.stringValue = answer
+                reply(button)
+            }
+            #expect(NSApp.sendAction(#selector(Document.goToLine(_:)), to: document, from: nil))
+            return shown
+        }
+        func line() -> String { (document.text as NSString).substring(with: (document.text as NSString).lineRange(for: view.selectedRange())).trimmingCharacters(in: .newlines) }
+        #expect(go("2000") == "1" && line() == "line 2000")
+        let caret = view.layoutManager!.boundingRect(forGlyphRange: NSRange(location: view.selectedRange().location, length: 1), in: view.textContainer!)
+        #expect(abs(caret.midY - view.visibleRect.midY) < 40)
+        #expect(go("5", button: 1) == "2000" && line() == "line 2000")
+        #expect(go("abc") == "2000" && line() == "line 2000")
+        #expect(go("99999") == "2000" && line() == "line 3000")
+        #expect(go("0") == "3000" && line() == "line 1")
+        document.close()
+        let empty = newDocument("")
+        MainWindow.shared.select(empty)
+        empty.editor!.goToLine(7)
+        #expect(empty.editor!.currentLine == 1)
+        empty.close()
+    }
+
+    @Test func recentFilesInTheMenu() throws {
+        let recent = RecentFiles(), menu = NSMenu()
+        let old = RecentFiles.urls
+        defer { RecentFiles.urls = old }
+        RecentFiles.urls = { [] }
+        recent.menuNeedsUpdate(menu)
+        #expect(menu.items.map(\.title) == ["Clear Menu"])
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        RecentFiles.urls = { [home.appending(path: "Dev/a b.md"), URL(filePath: "/tmp/א.txt")] }
+        recent.menuNeedsUpdate(menu)
+        recent.menuNeedsUpdate(menu)
+        #expect(menu.items.map(\.title) == ["a b.md", "א.txt", "", "Clear Menu"])
+        #expect(menu.items.map(\.subtitle) == ["~/Dev", "/tmp", nil, nil])
+        #expect(menu.items[0].target === recent && menu.items[3].action == #selector(NSDocumentController.clearRecentDocuments(_:)))
+        let file = MainMenu.make().item(withTitle: "File")!.submenu!
+        #expect(file.item(withTitle: "Open Recent")?.submenu?.delegate is RecentFiles)
+    }
+
+    @Test func shortcutsAreComplete() {
+        let sections = Shortcuts.sections
+        #expect(sections.map(\.title) == ["SimplePad", "File", "Edit", "View", "Window", "Help", "Markdown Lists"])
+        let keys = sections.flatMap(\.rows).map(\.keys)
+        #expect(Set(keys).count == keys.count) // no key does two things
+        for key in ["⌘N", "⇧⌘T", "⇧⌘S", "⌥⌘F", "⌘L", "⇧⌘F", "⌘+", "⌘-", "⌃⇥", "⌃⇧⇥", "⌘/", "⌥⌘H", "↩", "⇧↩", "⇥", "⇧⇥"] {
+            #expect(keys.contains(key), "\(key)")
+        }
+        // Everything is in the window, and nothing is cut.
+        let panel = Shortcuts.makePanel()
+        panel.contentView!.layoutSubtreeIfNeeded()
+        func labels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(labels) }
+        let shown = labels(panel.contentView!)
+        #expect(Set(shown.map(\.stringValue)) == Set(sections.flatMap { [$0.title] + $0.rows.flatMap { [$0.keys, $0.action] } }))
+        #expect(shown.allSatisfy { $0.frame.width >= $0.intrinsicContentSize.width && panel.contentView!.bounds.contains($0.convert($0.bounds, to: nil)) })
+        // Rows stand evenly in both columns.
+        let left = shown.map { $0.convert($0.bounds, to: nil) }.filter { $0.minX < 60 }.map(\.midY).sorted()
+        #expect(zip(left, left.dropFirst()).allSatisfy { $1 - $0 < 45 })
+        #expect(shown.map { $0.convert($0.bounds, to: nil).minY }.min()! >= 20)
+        #expect(!panel.isVisible)
+    }
+
+    /// A list of 20,000 items moves at once and comes back in one step.
+    @Test func tabInLongList() throws {
+        let text = (1...20_000).map { "- item \($0)" }.joined(separator: "\n")
+        let document = try open("a.md", text)
+        document.editor!.textView.setSelectedRange(NSRange(location: 9, length: text.utf16.count - 9))
+        let time = ContinuousClock().measure { pressTab(document) }
+        #expect(document.text == text.replacingOccurrences(of: "\n- ", with: "\n  - "))
+        #expect(time < .seconds(2), "\(time)")
+        document.undoManager?.undo()
+        #expect(document.text == text)
+        document.close()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"] != nil)) func shortcutsSnapshot() throws {
+        let out = URL(filePath: ProcessInfo.processInfo.environment["SIMPLEPAD_SNAPSHOTS"]!)
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            let panel = Shortcuts.makePanel()
+            panel.appearance = NSAppearance(named: appearance)
+            let view = panel.contentView!.superview!
+            view.layoutSubtreeIfNeeded()
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])!.write(to: out.appending(path: "shortcuts-\(name).png"))
+        }
     }
 
     @Test func highlightFollowsTyping() async throws {
