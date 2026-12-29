@@ -874,6 +874,155 @@ final class DocumentTests {
         first.close()
     }
 
+    /// Puts “theirs” into the file of a document that has a draft, while the app is closed, and starts the app with another file.
+    func relaunchAfterChange() throws -> Document {
+        let first = try open("a.txt", "one")
+        type("mine ", into: first)
+        _ = try open("b.txt", "two")
+        #expect(first.saveDraftNow())
+        try Data("theirs".utf8).write(to: folder.appending(path: "a.txt"))
+        let restored = relaunch()
+        #expect(MainWindow.shared.current === restored[1])
+        return restored[0]
+    }
+
+    @Test func crossKeepsChangesOfOthers() async throws {
+        let document = try relaunchAfterChange()
+        var answers: [(Bool) -> Void] = []
+        Document.askVersion = { answers.append($1) }
+        cell(0).closeButton.performClick(nil) // a question about unsaved text would fail the test
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(answers.count == 1 && MainWindow.shared.current === document)
+        #expect(disk("a.txt") == "theirs" && document.text == "mine one" && names.count == 2)
+        answers[0](true)
+        try await save(document)
+        #expect(disk("a.txt") == "mine one")
+    }
+
+    /// Whatever asks for it, a save never goes over a version that nobody has seen.
+    @Test func saveKeepsChangesOfOthers() async throws {
+        let document = try relaunchAfterChange()
+        var asked = 0
+        Document.askVersion = { _, _ in asked += 1 }
+        await #expect(throws: CocoaError.self) { try await save(document) }
+        #expect(asked == 1 && disk("a.txt") == "theirs" && document.isDocumentEdited)
+    }
+
+    /// The file is away at one launch and comes back changed at the next one.
+    @Test(arguments: [false, true]) func returnedFileIsCompared(oldDraft: Bool) async throws {
+        let url = folder.appending(path: "a.txt")
+        type("mine ", into: try open("a.txt", "one"))
+        #expect(MainWindow.shared.current!.saveDraftNow())
+        try FileManager.default.removeItem(at: url)
+        #expect(relaunch()[0].saveDraftNow())
+        if oldDraft { // earlier builds forgot what the text was based on
+            var draft = drafts()[0]
+            draft.baseDigest = nil
+            try Document.drafts.saveNow(draft)
+        }
+        try Data("theirs".utf8).write(to: url)
+        var asked = 0
+        Document.askVersion = { _, _ in asked += 1 }
+        let document = relaunch()[0]
+        await #expect(throws: CocoaError.self) { try await save(document) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(asked == 1 && disk("a.txt") == "theirs" && document.text == "mine one")
+    }
+
+    @Test func textOfDeletedFileStays() async throws {
+        let document = try open("a.txt", "one")
+        #expect(document.saveDraftNow() && drafts().isEmpty)
+        try FileManager.default.removeItem(at: folder.appending(path: "a.txt"))
+        document.presentedItemDidChange()
+        try await Task.sleep(for: .seconds(1))
+        #expect(document.isDocumentEdited && drafts().map(\.text) == ["one"])
+        #expect(relaunch().map(\.text) == ["one"])
+    }
+
+    /// Writes or deletes as well-behaved programs do, which tells AppKit about it first.
+    func coordinate(_ options: NSFileCoordinator.WritingOptions, _ url: URL, _ work: @escaping @Sendable (URL) -> Void) async {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                NSFileCoordinator().coordinate(writingItemAt: url, options: options, error: nil, byAccessor: work)
+                done.resume()
+            }
+        }
+        try? await Task.sleep(for: .seconds(1))
+    }
+
+    @Test(arguments: [false, true]) func coordinatedWriteAsks(edited: Bool) async throws {
+        let document = try open("a.txt", "one")
+        if edited { type("mine ", into: document) }
+        let text = document.text
+        var asked = 0
+        Document.askVersion = { _, _ in asked += 1 }
+        await coordinate(.forReplacing, document.fileURL!) { try? Data("theirs".utf8).write(to: $0) }
+        #expect(asked == 1 && document.text == text && disk("a.txt") == "theirs")
+        #expect(drafts().map(\.text) == (edited ? [text] : []))
+    }
+
+    @Test func coordinatedDeletionKeepsText() async throws {
+        let document = try open("a.txt", "one")
+        type("mine ", into: document)
+        await coordinate(.forDeleting, document.fileURL!) { try? FileManager.default.removeItem(at: $0) }
+        #expect(MainWindow.shared.documents == [document] && document.text == "mine one" && document.isDocumentEdited)
+        #expect(drafts().map(\.text) == ["mine one"])
+    }
+
+    @Test func draftsDoNotNeedTheList() throws {
+        type("mine ", into: try open("a.txt", "one"))
+        #expect(MainWindow.shared.current!.saveDraftNow())
+        try Data("broken".utf8).write(to: folder.appending(path: "drafts/session.plist"))
+        #expect(relaunch().map(\.text) == ["mine one"])
+    }
+
+    @Test func newDraftSparesTheUnreadableOne() throws {
+        let document = try open("a.txt", "one")
+        let broken = folder.appending(path: "drafts/\(document.draftID.uuidString).draft")
+        _ = Document.drafts.loadSession() // waits until the list is written
+        try Data("broken".utf8).write(to: broken)
+        Alerts.show = { _, _, answer in answer(0) }
+        let restored = relaunch()
+        #expect(restored.map(\.text) == ["one"])
+        type("new ", into: restored[0])
+        #expect(restored[0].saveDraftNow() && drafts().map(\.text) == ["new one"])
+        #expect(try Data(contentsOf: broken) == Data("broken".utf8))
+    }
+
+    @Test func failingDraftsAreReportedOnce() async throws {
+        let first = try open("a.txt", "one"), second = try open("b.txt", "two")
+        let store = Document.drafts, blocked = folder.appending(path: "file")
+        try Data().write(to: blocked)
+        Document.drafts = DraftStore(folder: blocked.appending(path: "drafts"))
+        var alerts: [String] = []
+        Alerts.show = { alert, _, answer in
+            alerts.append(alert.messageText)
+            answer(0)
+        }
+        type("x", into: second)
+        MainWindow.shared.select(first)
+        type("y", into: first)
+        try await Task.sleep(for: .seconds(1))
+        #expect(alerts == ["Unsaved text is not protected now"])
+        Document.drafts = store
+        type("z", into: first) // the next success ends the trouble
+        try await Task.sleep(for: .seconds(1))
+        #expect(drafts().count == 1)
+    }
+
+    @Test func spacesStayAsTyped() throws {
+        // Events made in a test do not start the replacement, so the setting itself is checked too.
+        UserDefaults.standard.set(true, forKey: "NSAutomaticPeriodSubstitutionEnabled")
+        AppDelegate.keepTypedSpaces()
+        #expect(!UserDefaults.standard.bool(forKey: "NSAutomaticPeriodSubstitutionEnabled"))
+        let document = newDocument("word")
+        press(" ", 49, document, shift: false)
+        press(" ", 49, document, shift: false)
+        type("next", into: document)
+        #expect(document.text == "word  next")
+        document.close() // or its delayed draft would land in the folder of the next test
+    }
+
     @Test func fileListComesBack() async throws {
         _ = try open("a.txt", "one")
         let second = try open("b.md", "two")

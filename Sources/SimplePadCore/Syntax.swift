@@ -87,6 +87,47 @@ public enum Syntax {
         }
         return out
     }
+
+    /// The place in the formatted text for a cursor at `old` in the text before it: after the same
+    /// character, or on the same line if there is nothing before the cursor on it.
+    public static func caret(_ old: Int, from text: [UInt16], to result: [UInt16], as language: Language) -> Int {
+        let before = Array(text[..<old])
+        // The width of table rulers changes, so a run of dashes counts as one, as in `fingerprint`.
+        var left = fingerprint(before, language).count, caret = 0, previous: UInt16 = 0
+        while caret < result.count, left > 0 {
+            let unit = result[caret]
+            caret += 1
+            if unit.isSpace || unit == .lf || (language == .markdown && unit == .dash && previous == .dash) { continue }
+            previous = unit
+            left -= 1
+        }
+        if language == .markdown, before.last == .dash {
+            var dashes = before.reversed().prefix { $0 == .dash }.count - 1
+            while dashes > 0, caret < result.count, result[caret] == .dash {
+                caret += 1
+                dashes -= 1
+            }
+        }
+        let lineStart = (before.lastIndex(of: .lf) ?? -1) + 1
+        guard lineStart > 0, before[lineStart...].allSatisfy(\.isSpace) else {
+            var spaces = before.reversed().prefix(while: \.isSpace).count
+            while spaces > 0, caret < result.count, result[caret].isSpace {
+                caret += 1
+                spaces -= 1
+            }
+            return caret
+        }
+        let next = text[old...].first { !$0.isSpace }
+        if next == nil || next == .lf { // a blank line
+            var end = caret
+            while end < result.count, result[end].isSpace { end += 1 }
+            return end < result.count && result[end] == .lf ? end + 1 : caret
+        }
+        var visible = caret
+        while visible < result.count, result[visible].isSpace || result[visible] == .lf { visible += 1 }
+        let start = (result[..<visible].lastIndex(of: .lf) ?? -1) + 1
+        return start < caret ? caret : min(start + old - lineStart, visible)
+    }
 }
 
 extension UInt16 {

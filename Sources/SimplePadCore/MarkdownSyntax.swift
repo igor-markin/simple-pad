@@ -206,7 +206,7 @@ struct MarkdownBlocks {
             let trimmed = line.drop { $0 == .space }
             guard trimmed.first == .less, trimmed.startIndex - line.startIndex <= 3 else { return nil }
             let text = String(units: trimmed).lowercased()
-            if let tag = text.firstMatch(of: /^<(pre|script|style|textarea)(?:[\s>]|$)/) {
+            if let tag = text.firstMatch(of: Self.rawTag) {
                 self = .marker("</\(tag.1)>")
             } else if text.hasPrefix("<!--") {
                 self = .marker("-->")
@@ -214,16 +214,22 @@ struct MarkdownBlocks {
                 self = .marker("?>")
             } else if text.hasPrefix("<![cdata[") {
                 self = .marker("]]>")
-            } else if text.firstMatch(of: /^<![a-z]/) != nil {
+            } else if text.firstMatch(of: Self.declaration) != nil {
                 self = .marker(">")
-            } else if let tag = text.firstMatch(of: /^<\/?([a-z][a-z0-9]*)(?:[\s>]|\/>|$)/), Self.blockTags.contains(String(tag.1)) {
+            } else if let tag = text.firstMatch(of: Self.tag), Self.blockTags.contains(String(tag.1)) {
                 self = .blankLine
-            } else if !afterText, text.wholeMatch(of: /<\/?[a-z][a-z0-9\-]*(?:\s[^<>]*)?\/?>\s*/) != nil {
+            } else if !afterText, text.wholeMatch(of: Self.loneTag) != nil {
                 self = .blankLine
             } else {
                 return nil
             }
         }
+
+        // Made once: a new expression for every line takes most of the time. Nothing changes them later.
+        private nonisolated(unsafe) static let rawTag = /^<(pre|script|style|textarea)(?:[\s>]|$)/
+        private nonisolated(unsafe) static let declaration = /^<![a-z]/
+        private nonisolated(unsafe) static let tag = /^<\/?([a-z][a-z0-9]*)(?:[\s>]|\/>|$)/
+        private nonisolated(unsafe) static let loneTag = /<\/?[a-z][a-z0-9\-]*(?:\s[^<>]*)?\/?>\s*/
 
         static let blockTags = Set("""
         address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt \
@@ -267,6 +273,7 @@ enum MarkdownInline {
         }
 
         let isTable = i < line.count && line[i] == .pipe
+        var closers: Set<Int> = [] // ends of emphasis: they do not start another one
         var jumps: [Int: Int] = [:] // “]” of a link → the unit after its “)”
         while i < line.count {
             let unit = line[i]
@@ -282,7 +289,8 @@ enum MarkdownInline {
                 i = end ?? i + run(line, i)
             case .star, .underscore:
                 let count = run(line, i)
-                if count <= 3, let end = emphasisEnd(line, i, count) {
+                if count <= 3, !closers.contains(i), let end = emphasisEnd(line, i, count) {
+                    closers.insert(end - count)
                     mark(i..<end, [.emphasis, .strong, [.emphasis, .strong]][count - 1], &flags)
                 }
                 i += count
