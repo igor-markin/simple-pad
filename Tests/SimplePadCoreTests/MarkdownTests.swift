@@ -36,6 +36,9 @@ struct MarkdownTests {
         #expect(styled("```\n**a**\n```") == ["```\n": 8, "**a**\n": 8, "```": 8])
         #expect(styled("<https://a.b> <br>") == ["<": 4, "https://a.b": 16, ">": 4, "<br>": 4])
         #expect(styled("**שלום**") == ["**שלום**": 1])
+        #expect(styled("**Цель**, сделать **быстро**") == ["**Цель**": 1, "**быстро**": 1])
+        #expect(styled("x *a*, c *d*") == ["*a*": 2, "*d*": 2])
+        #expect(styled("**a *b* c** d") == ["**a ": 1, "*b*": 3, " c**": 1])
     }
 
     @Test func formats() {
@@ -53,6 +56,25 @@ struct MarkdownTests {
             #expect(format(same, .markdown) == same)
         }
         #expect(format("", .markdown) == "")
+    }
+
+    /// “⎮” is the cursor. It must stay with its text whatever formatting does above it.
+    @Test(arguments: [
+        ("| a | b |\n|-|-|\n| привет | שלום |\n\nТекст ⎮здесь", "\n\nТекст ⎮здесь\n"),
+        ("| a | b |\n|-|-|\n| при⎮вет | שלום |", "| при⎮вет | שלום |\n"),
+        ("a  \n\n\n\n⎮b", "a\n\n⎮b\n"), ("a\n\n⎮\n\nb", "a\n⎮\nb\n"), ("a\n\n\n⎮", "a\n⎮"),
+        ("a -⎮- b", "a -⎮- b\n"), ("a --⎮ b", "a --⎮ b\n"), ("⎮a", "⎮a\n"), ("a⎮", "a⎮\n"),
+    ]) func cursorStaysInFormattedText(_ before: String, _ after: String) throws {
+        let old = units(before.replacingOccurrences(of: "⎮", with: "")), place = units(before).firstIndex(of: units("⎮")[0])!
+        var new = try #require(Syntax.format(old, as: .markdown))
+        new.insert(contentsOf: units("⎮"), at: Syntax.caret(place, from: old, to: new, as: .markdown))
+        #expect(String(units: new).hasSuffix(after), "\(String(units: new))")
+    }
+
+    /// Each such line once took a hundred times longer than an ordinary one.
+    @Test(.timeLimit(.minutes(1))) func manyTags() {
+        let text = String(repeating: "<item>text</item>\n", count: 100_000)
+        #expect(kinds(text).dropLast().allSatisfy { $0 == .text })
     }
 
     @Test func returnInList() {

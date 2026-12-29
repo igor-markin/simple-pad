@@ -32,6 +32,8 @@ final class Document: NSDocument {
     private var initialText = ""
     private var draftTimer: Timer?
     private var hasDraft = false
+    /// Drafts cannot be written now, and the person already knows it.
+    private static var draftsFail = false
     private var isAskingVersion = false
     private var restoredName: String?
 
@@ -75,7 +77,11 @@ final class Document: NSDocument {
     /// A file without unsaved text closes at once, without coming to the screen.
     @objc func closeFile(_ sender: Any?) {
         // A question about a file is asked with that file on the screen.
-        if needsDraft() || isDocumentEdited { MainWindow.shared.select(self) }
+        if needsDraft() || isDocumentEdited {
+            MainWindow.shared.select(self)
+            checkDisk()
+            if isAskingVersion { return } // first which version to keep, then whether to save it
+        }
         canClose(withDelegate: self, shouldClose: #selector(document(_:shouldClose:contextInfo:)), contextInfo: nil)
     }
 
@@ -86,11 +92,14 @@ final class Document: NSDocument {
     /// Saves a file that may be not on the screen.
     @objc func saveFile(_ sender: Any?) {
         // Such a file is not watched for changes by other programs. Selecting it asks which version to keep.
-        if MainWindow.shared.current !== self, let fileURL, let diskDigest,
-           let data = try? Data(contentsOf: fileURL), Draft.digest(data) != diskDigest {
-            return MainWindow.shared.select(self)
-        }
+        if MainWindow.shared.current !== self, isChangedOnDisk { return MainWindow.shared.select(self) }
         save(sender)
+    }
+
+    /// Whether the file holds something else than this document last read or wrote.
+    private var isChangedOnDisk: Bool {
+        guard let fileURL, let diskDigest, let data = try? Data(contentsOf: fileURL) else { return false }
+        return Draft.digest(data) != diskDigest
     }
 
     @objc func revealInFinder(_ sender: Any?) {
@@ -149,6 +158,12 @@ final class Document: NSDocument {
 
     override func save(to url: URL, ofType typeName: String, for operation: NSDocument.SaveOperationType,
                        completionHandler: @escaping ((any Error)?) -> Void) {
+        // Every way to save comes through here, so none can write over the work of another program.
+        if operation == .saveOperation, url == fileURL, isChangedOnDisk {
+            MainWindow.shared.select(self)
+            checkDisk()
+            return completionHandler(CocoaError(.userCancelled))
+        }
         // Without this, typing right after a save could join the saved edit and look saved too.
         editor?.textView.breakUndoCoalescing()
         super.save(to: url, ofType: typeName, for: operation) { error in
@@ -167,7 +182,7 @@ final class Document: NSDocument {
         // Any name is fine: the type of a text file is up to the person.
         savePanel.allowedContentTypes = []
         savePanel.isExtensionHidden = false
-        savePanel.nameFieldStringValue = fileURL?.lastPathComponent ?? restoredName ?? "Untitled.txt"
+        savePanel.nameFieldStringValue = path.map { ($0 as NSString).lastPathComponent } ?? "Untitled.txt"
         return true
     }
 
@@ -195,10 +210,15 @@ final class Document: NSDocument {
         guard needsDraft() else { return removeDraft() }
         hasDraft = true
         Self.drafts.save(makeDraft()) { [weak self] error in
-            // Keep trying: the disk may be full only for a while.
-            if error != nil, let self, self.isDocumentEdited {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.textDidChange() }
+            guard let error else { return Self.draftsFail = false }
+            guard let self, self.isDocumentEdited else { return }
+            if !Self.draftsFail {
+                Self.draftsFail = true
+                Alerts.show("Unsaved text is not protected now", "Its draft could not be written: \(error.localizedDescription)\nSave your files. SimplePad keeps trying.",
+                            on: self.windowForSheet.flatMap { $0.isVisible ? $0 : nil })
             }
+            // Keep trying: the disk may be full only for a while.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.textDidChange() }
         }
     }
 
@@ -217,10 +237,19 @@ final class Document: NSDocument {
     private func needsDraft() -> Bool {
         if diskDigest == nil { return !text.isEmpty }
         if isDocumentEdited { return true }
+        // The file is gone, so its text is only here.
+        if isFileGone {
+            updateChangeCount(.changeDone)
+            return true
+        }
         // The edited mark comes from undo; compare the text itself so that a missed mark loses nothing.
         if let data = try? format.encode(text), Draft.digest(data) == diskDigest { return false }
         updateChangeCount(.changeDone)
         return true
+    }
+
+    private var isFileGone: Bool {
+        fileURL.map { !FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } ?? false
     }
 
     private func makeDraft() -> Draft {
@@ -275,12 +304,13 @@ final class Document: NSDocument {
                     return false
                 }
                 document.fileURL = url
+                // Nobody knows what the text was based on: empty data differs from any digest, so the question comes.
+                if draft.baseDigest == nil { document.diskDigest = Data() }
                 document.fileModificationDate = modificationDate(url)
             } else {
                 // The file is gone: the text stays under the same name until it is saved again.
                 document.restoredName = path
                 document.displayName = url.lastPathComponent
-                document.diskDigest = nil
             }
         }
         NSDocumentController.shared.addDocument(document)
@@ -293,7 +323,24 @@ final class Document: NSDocument {
 
     override func presentedItemDidChange() {
         super.presentedItemDidChange()
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.checkDisk() } }
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.fileMayHaveChanged() } }
+    }
+
+    /// AppKit would close the document together with its unsaved text.
+    override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(nil)
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.fileMayHaveChanged() } }
+    }
+
+    /// AppKit calls it when another program writes the file; unsaved text must not go without a question.
+    override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.fileMayHaveChanged() } }
+    }
+
+    private func fileMayHaveChanged() {
+        guard MainWindow.shared.documents.contains(self) else { return }
+        // Some programs replace a file in two steps, so a missing one is looked at again with the next draft.
+        if isFileGone { textDidChange() } else { checkDisk() }
     }
 
     private static func modificationDate(_ url: URL) -> Date? {

@@ -77,6 +77,8 @@ public struct Draft: Sendable {
             defer { try? file.close() }
             try file.seekToEnd()
             try file.write(contentsOf: units)
+            // The text must reach the disk before the new name does, or a power cut could leave neither draft.
+            if fcntl(file.fileDescriptor, F_BARRIERFSYNC) == -1 { try file.synchronize() }
             guard rename(new.path(percentEncoded: false), url.path(percentEncoded: false)) == 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -188,8 +190,10 @@ public final class DraftStore: Sendable {
     /// Drafts from the oldest to the newest. Unreadable files are reported and stay on disk.
     public func load() -> (drafts: [Draft], unreadable: [URL]) {
         queue.sync {
-            let files = (try? FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+                let exists = FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
+                return ([], exists ? [folder] : [])
+            }
             func date(_ url: URL) -> Date {
                 (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             }

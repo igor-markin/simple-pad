@@ -108,6 +108,30 @@ struct StorageTests {
         #expect(!FileManager.default.fileExists(atPath: half.path(percentEncoded: false)))
     }
 
+    /// The new draft takes the place of the old one only when it is whole.
+    @Test func failedWriteKeepsThePreviousDraft() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DraftStore(folder: folder)
+        var draft = Draft(id: UUID(), path: nil, baseDigest: nil, format: TextFormat(), text: "first")
+        try store.saveNow(draft)
+        let new = folder.appending(path: "\(draft.id.uuidString).draft.new")
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true)
+        try Data().write(to: new.appending(path: "x"))
+        draft = Draft(id: draft.id, path: nil, baseDigest: nil, format: TextFormat(), text: "second")
+        #expect(throws: (any Error).self) { try store.saveNow(draft) }
+        #expect(store.load().drafts.map(\.text) == ["first"])
+    }
+
+    /// A folder that cannot be listed is not the same as no drafts.
+    @Test func unreadableFolderIsReported() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        #expect(DraftStore(folder: file).load().unreadable.isEmpty)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(DraftStore(folder: file).load().unreadable == [file])
+    }
+
     /// Large texts take another way through memory.
     @Test func largeDraft() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -147,8 +171,8 @@ struct StorageTests {
     }
 
     @Test func direction() {
-        for text in ["שלום", "- **שלום** abc", "12. 👋 שלום"] { #expect(TextDirection.isRightToLeft(units(text))) }
-        for text in ["", "123", "a שלום", "Привет שלום", "| Имя | שם |"] { #expect(!TextDirection.isRightToLeft(units(text))) }
+        for text in ["שלום", "- **שלום** abc", "12. 👋 שלום", "- [ ] שלום", "- [x] שלום", "- [X] שלום"] { #expect(TextDirection.isRightToLeft(units(text))) }
+        for text in ["", "123", "a שלום", "Привет שלום", "| Имя | שם |", "- [x] done שלום", "x שלום"] { #expect(!TextDirection.isRightToLeft(units(text))) }
     }
 
     @Test func lineIndexFollowsEdits() {

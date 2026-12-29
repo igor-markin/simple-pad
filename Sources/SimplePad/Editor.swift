@@ -80,6 +80,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.inlinePredictionType = .no
+        textView.mathExpressionCompletionType = .no
         textView.writingToolsBehavior = .none
         textView.usesFontPanel = false
         textView.smartInsertDeleteEnabled = false
@@ -241,7 +242,8 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     func textDidChange(_ notification: Notification) {
         ruler.updateWidth()
         ruler.needsDisplay = true
-        updateLineKinds(after: .milliseconds(80))
+        // A pass over a large file takes longer, so it waits longer for the next key.
+        updateLineKinds(after: .milliseconds(max(80, storage.length / 50_000)))
         styleVisibleText()
         updatePair()
         document?.textDidChange()
@@ -435,14 +437,7 @@ final class Editor: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     func replaceAll(with text: String) { replace(with: Array(text.utf16), caret: nil) }
 
     func applyFormatted(_ new: [UInt16]) {
-        // Formatting moves only spaces, so the cursor stays after the same visible character.
-        let before = units.prefix(textView.selectedRange().location).count { $0 > 32 }
-        var seen = 0, caret = 0
-        while caret < new.count, seen < before {
-            if new[caret] > 32 { seen += 1 }
-            caret += 1
-        }
-        replace(with: new, caret: caret)
+        replace(with: new, caret: Syntax.caret(textView.selectedRange().location, from: units, to: new, as: language))
         let isLong = lineIndex.longestLine(in: storage.length) > Self.longLine
         if isLong != hasLongLine {
             hasLongLine = isLong

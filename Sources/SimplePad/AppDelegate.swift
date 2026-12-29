@@ -6,8 +6,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Runs before the system opens files, so a file with a draft opens as that draft.
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
+        Self.keepTypedSpaces()
         restoreSession()
     }
+
+    /// The system turns two spaces into a period, and a text view has no switch of its own for that.
+    /// Two spaces at the end of a line are a line break in Markdown.
+    static func keepTypedSpaces() { UserDefaults.standard.set(false, forKey: "NSAutomaticPeriodSubstitutionEnabled") }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // Another window, such as the list of shortcuts, does not count.
@@ -38,7 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         MainWindow.shared.restoring {
             for file in session.files {
                 if let index = drafts.firstIndex(where: { $0.id == file.id }), Document.restore(drafts.remove(at: index)) { continue }
-                if let path = file.path { Document.reopen(path, id: file.id) }
+                // A new draft must not replace the one that could not be read.
+                let isTaken = unreadable.contains { $0.lastPathComponent.hasPrefix(file.id.uuidString) }
+                if let path = file.path { Document.reopen(path, id: isTaken ? UUID() : file.id) }
             }
             // A crash may come between the draft and the session, so no draft depends on the session.
             for draft in drafts { _ = Document.restore(draft) }
