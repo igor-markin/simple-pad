@@ -1011,12 +1011,16 @@ final class DocumentTests {
     }
 
     @Test func spacesStayAsTyped() throws {
+        // Events made in a test do not start the replacement, so the setting itself is checked too.
+        UserDefaults.standard.set(true, forKey: "NSAutomaticPeriodSubstitutionEnabled")
         AppDelegate.keepTypedSpaces()
+        #expect(!UserDefaults.standard.bool(forKey: "NSAutomaticPeriodSubstitutionEnabled"))
         let document = newDocument("word")
         press(" ", 49, document, shift: false)
         press(" ", 49, document, shift: false)
         type("next", into: document)
         #expect(document.text == "word  next")
+        document.close() // or its delayed draft would land in the folder of the next test
     }
 
     @Test func fileListComesBack() async throws {

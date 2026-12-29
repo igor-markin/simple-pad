@@ -218,7 +218,10 @@ final class Document: NSDocument {
                             on: self.windowForSheet.flatMap { $0.isVisible ? $0 : nil })
             }
             // Keep trying: the disk may be full only for a while.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.textDidChange() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                // A file closed in the meantime must not come back as a draft.
+                if MainWindow.shared.documents.contains(self) { self.textDidChange() }
+            }
         }
     }
 
