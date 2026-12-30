@@ -16,6 +16,7 @@ final class DocumentTests {
             Issue.record("Unexpected alert: \(alert.messageText)\n\(alert.informativeText)")
             answer(-1)
         }
+        folder = FileManager.default.temporaryDirectory.appending(path: "SimplePadTests-\(UUID().uuidString)").resolvingSymlinksInPath()
         // Files of the last test may still wait to write a draft. They write it now, into the folder of that test.
         newWindow()
         for document in Self.leftovers { _ = document.saveDraftNow() }
@@ -24,7 +25,6 @@ final class DocumentTests {
             _ = Document.drafts.loadSession() // the last write is over
             try? FileManager.default.removeItem(at: last)
         }
-        folder = FileManager.default.temporaryDirectory.appending(path: "SimplePadTests-\(UUID().uuidString)").resolvingSymlinksInPath()
         Self.lastFolder = folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
@@ -583,9 +583,11 @@ final class DocumentTests {
         let text = (1...20_000).map { "- item \($0)" }.joined(separator: "\n")
         let document = try open("a.md", text)
         document.editor!.textView.setSelectedRange(NSRange(location: 9, length: text.utf16.count - 9))
-        let time = ContinuousClock().measure { pressTab(document) }
+        let before = clock() // processor time: other programs on a busy machine do not count
+        pressTab(document)
+        let time = Double(clock() - before) / Double(CLOCKS_PER_SEC)
         #expect(document.text == text.replacingOccurrences(of: "\n- ", with: "\n  - "))
-        #expect(time < .seconds(2), "\(time)")
+        #expect(time < 2, "\(time) s")
         document.undoManager?.undo()
         #expect(document.text == text)
         document.close()
