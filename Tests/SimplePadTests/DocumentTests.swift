@@ -17,10 +17,18 @@ final class DocumentTests {
             answer(-1)
         }
         folder = FileManager.default.temporaryDirectory.appending(path: "SimplePadTests-\(UUID().uuidString)").resolvingSymlinksInPath()
+        // Files of the last test may still wait to write a draft. They write it now, into the folder of that test.
+        newWindow()
+        for document in Self.leftovers { _ = document.saveDraftNow() }
+        Self.leftovers = []
+        if let last = Self.lastFolder { // before the first test the store is the real one
+            _ = Document.drafts.loadSession() // the last write is over
+            try? FileManager.default.removeItem(at: last)
+        }
+        Self.lastFolder = folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Document.drafts = DraftStore(folder: folder.appending(path: "drafts"))
         for document in NSDocumentController.shared.documents { NSDocumentController.shared.removeDocument(document) }
-        newWindow()
         Document.reveal = { _ in Issue.record("Unexpected visit to Finder") }
         Document.pasteboard = .withUniqueName()
         Document.askVersion = { _, _ in Issue.record("Unexpected question about versions") }
@@ -30,10 +38,12 @@ final class DocumentTests {
         }
     }
 
-    deinit { try? FileManager.default.removeItem(at: folder) }
+    private static var leftovers: [Document] = []
+    private static var lastFolder: URL?
 
     /// Fully transparent: tests must not show anything on the screen of the person at the Mac.
     func newWindow() {
+        Self.leftovers += MainWindow.shared.documents
         MainWindow.shared = MainWindow()
         MainWindow.shared.window?.alphaValue = 0
         MainWindow.shared.window?.ignoresMouseEvents = true
@@ -57,6 +67,12 @@ final class DocumentTests {
         let view = document.editor!.textView
         view.insertText(text, replacementRange: view.selectedRange())
         endEvent()
+    }
+
+    /// Waits for work in the background. A busy machine needs much more time than a fast one.
+    func wait(until isDone: () -> Bool) async throws {
+        let start = ContinuousClock.now
+        while !isDone(), ContinuousClock.now - start < .seconds(20) { try await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// Undo groups close at the end of an event.
@@ -140,7 +156,7 @@ final class DocumentTests {
     @Test func savesOnlyOnCommand() async throws {
         let document = try open("a.txt", "старый")
         type("שלום new ", into: document)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { !drafts().isEmpty }
         #expect(disk("a.txt") == "старый")
         #expect(drafts().map(\.text) == ["שלום new старый"])
         try await save(document)
@@ -156,7 +172,7 @@ final class DocumentTests {
         try await save(document)
         type("b", into: document)
         #expect(document.isDocumentEdited)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { drafts().map(\.text) == ["ab"] }
         #expect(drafts().map(\.text) == ["ab"])
         document.close()
     }
@@ -168,7 +184,7 @@ final class DocumentTests {
         untitled.makeWindowControllers()
         untitled.showWindows()
         type("без имени", into: untitled)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { drafts().count == 2 }
         // Nothing is closed or flushed here: only the files on disk are left, as after a crash.
         let restored = relaunch()
         #expect(Set(restored.map(\.text)) == ["two one", "без имени"])
@@ -265,7 +281,7 @@ final class DocumentTests {
             answer(true)
         }
         let restored = relaunch()
-        try await Task.sleep(for: .milliseconds(200))
+        try await wait { asked > 0 }
         #expect(asked == 1)
         #expect(restored.map(\.text) == ["mine x"])
         document.close()
@@ -325,15 +341,17 @@ final class DocumentTests {
     /// Plain text files and new files count as Markdown; the name given at the first save decides anew.
     @Test func textAndNewFilesAreMarkdown() async throws {
         let text = "# Title\n\n- `code`   \n\n\n\nend\n"
-        func headingStyle(_ document: Document) async throws -> Int {
-            try await Task.sleep(for: .milliseconds(300))
-            return document.editor!.textView.textStorage!.attribute(TextLook.styleKey, at: 2, effectiveRange: nil) as? Int ?? -1
+        func headingStyle(_ document: Document, _ expected: Int = 0) async throws -> Int {
+            func style() -> Int { document.editor!.textView.textStorage!.attribute(TextLook.styleKey, at: 2, effectiveRange: nil) as? Int ?? -1 }
+            if expected == 0 { try await Task.sleep(for: .milliseconds(300)) } // it must not come later either
+            try await wait { max(style(), 0) == expected }
+            return style()
         }
         let heading = Int(Style([.strong, .name]).rawValue)
         let format = NSMenuItem(title: "", action: #selector(Document.formatText(_:)), keyEquivalent: "")
         for name in ["a.txt", "B.TXT"] {
             let document = try open(name, text)
-            #expect(try await headingStyle(document) == heading && document.validateUserInterfaceItem(format))
+            #expect(try await headingStyle(document, heading) == heading && document.validateUserInterfaceItem(format))
             #expect(!document.isDocumentEdited && disk(name) == text, "highlighting must not touch the file")
             document.formatText(nil)
             endEvent()
@@ -346,9 +364,9 @@ final class DocumentTests {
             document.close()
         }
         let new = newDocument(text)
-        #expect(try await headingStyle(new) == heading && new.validateUserInterfaceItem(format))
+        #expect(try await headingStyle(new, heading) == heading && new.validateUserInterfaceItem(format))
         try await new.save(to: folder.appending(path: "new.txt"), ofType: type, for: .saveAsOperation)
-        #expect(try await headingStyle(new) == heading && disk("new.txt") == text)
+        #expect(try await headingStyle(new, heading) == heading && disk("new.txt") == text)
         try await new.save(to: folder.appending(path: "new.log"), ofType: type, for: .saveAsOperation)
         #expect(try await headingStyle(new) <= 0 && disk("new.log") == text)
         new.close()
@@ -464,7 +482,7 @@ final class DocumentTests {
     @Test func tabKeepsTheLook() async throws {
         let document = try open("a.md", "- a\n- **bold**\n- c")
         let view = document.editor!.textView
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { view.textStorage!.attribute(TextLook.styleKey, at: 8, effectiveRange: nil) as? Int == Int(Style.strong.rawValue) }
         view.setSelectedRange(NSRange(location: 4, length: 11)) // ends at the start of a line
         pressTab(document)
         #expect(document.text == "- a\n  - **bold**\n- c")
@@ -565,9 +583,11 @@ final class DocumentTests {
         let text = (1...20_000).map { "- item \($0)" }.joined(separator: "\n")
         let document = try open("a.md", text)
         document.editor!.textView.setSelectedRange(NSRange(location: 9, length: text.utf16.count - 9))
-        let time = ContinuousClock().measure { pressTab(document) }
+        let before = clock() // processor time: other programs on a busy machine do not count
+        pressTab(document)
+        let time = Double(clock() - before) / Double(CLOCKS_PER_SEC)
         #expect(document.text == text.replacingOccurrences(of: "\n- ", with: "\n  - "))
-        #expect(time < .seconds(2), "\(time)")
+        #expect(time < 2, "\(time) s")
         document.undoManager?.undo()
         #expect(document.text == text)
         document.close()
@@ -592,13 +612,13 @@ final class DocumentTests {
         func style(_ text: String) -> Int {
             storage.attribute(TextLook.styleKey, at: (storage.string as NSString).range(of: text).location, effectiveRange: nil) as? Int ?? -1
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { style("bold") == Int(Style.strong.rawValue) && style("code") == Int(Style.code.rawValue) }
         #expect(style("bold") == Int(Style.strong.rawValue))
         #expect(style("code") == Int(Style.code.rawValue))
         // Closing the block earlier turns the code into text.
         document.editor!.textView.setSelectedRange((storage.string as NSString).range(of: "**code"))
         type("```\n**code", into: document)
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { style("code") == Int(Style.strong.rawValue) }
         #expect(style("code") == Int(Style.strong.rawValue))
         document.close()
     }
@@ -762,7 +782,7 @@ final class DocumentTests {
         cell(0).closeButton.performClick(nil)
         let isShown = MainWindow.shared.current === first
         #expect(isShown && names.count == 2, "the question comes with its file on the screen")
-        try await Task.sleep(for: .milliseconds(400))
+        try await wait { ScreenGuard.answer == nil && (answer == "Cancel" || names.count == 1) }
         #expect(ScreenGuard.answer == nil, "nobody asked")
         #expect(names == (answer == "Cancel" ? ["a.txt", "b.txt"] : ["b.txt"]))
         #expect(disk("a.txt") == (answer == "Save" ? "new one" : "one"))
@@ -816,7 +836,7 @@ final class DocumentTests {
         #expect(cell(2).folder.stringValue == "Not saved yet")
 
         press("Save", second)
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { disk("b.txt") == "new two" && !second.isDocumentEdited }
         #expect(disk("b.txt") == "new two" && !second.isDocumentEdited)
         #expect(disk("a b.txt") == "one" && first.isDocumentEdited)
         press("Copy Path", first)
@@ -868,7 +888,7 @@ final class DocumentTests {
         var asked: [Document] = []
         Document.askVersion = { document, _ in asked.append(document) }
         first.saveFile(nil)
-        try await Task.sleep(for: .milliseconds(200))
+        try await wait { !asked.isEmpty }
         #expect(asked == [first] && MainWindow.shared.current === first)
         #expect(disk("a.txt") == "theirs" && first.text == "mine one")
         first.close()
@@ -934,7 +954,7 @@ final class DocumentTests {
         #expect(document.saveDraftNow() && drafts().isEmpty)
         try FileManager.default.removeItem(at: folder.appending(path: "a.txt"))
         document.presentedItemDidChange()
-        try await Task.sleep(for: .seconds(1))
+        try await wait { document.isDocumentEdited && !drafts().isEmpty }
         #expect(document.isDocumentEdited && drafts().map(\.text) == ["one"])
         #expect(relaunch().map(\.text) == ["one"])
     }
@@ -948,6 +968,7 @@ final class DocumentTests {
             }
         }
         try? await Task.sleep(for: .seconds(1))
+        try? await wait { MainWindow.shared.documents.allSatisfy { !$0.isDocumentEdited } || !drafts().isEmpty }
     }
 
     @Test(arguments: [false, true]) func coordinatedWriteAsks(edited: Bool) async throws {
@@ -1002,11 +1023,12 @@ final class DocumentTests {
         type("x", into: second)
         MainWindow.shared.select(first)
         type("y", into: first)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { !alerts.isEmpty }
+        try await Task.sleep(for: .seconds(1)) // the other file fails too
         #expect(alerts == ["Unsaved text is not protected now"])
         Document.drafts = store
         type("z", into: first) // the next success ends the trouble
-        try await Task.sleep(for: .seconds(1))
+        try await wait { drafts().count == 1 }
         #expect(drafts().count == 1)
     }
 
@@ -1035,7 +1057,7 @@ final class DocumentTests {
         _ = try open("c.txt", "three")
         second.showWindows()
         type("edited ", into: second)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { drafts().count == 2 }
         try FileManager.default.removeItem(at: folder.appending(path: "gone.txt"))
 
         for _ in 0..<2 { // the second time checks that restoring keeps the session
@@ -1059,7 +1081,7 @@ final class DocumentTests {
             answer(false)
         }
         first.showWindows()
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { !asked.isEmpty }
         #expect(asked == [first] && first.text == "theirs" && second.text == "two")
     }
 
@@ -1180,13 +1202,13 @@ final class DocumentTests {
 
     @Test func leftoversOfOldStyles() async throws {
         let document = try open("a.md", "`code` [link](x)\n")
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { document.editor!.textView.textStorage!.attribute(.underlineStyle, at: 8, effectiveRange: nil) != nil }
         let editor = document.editor!, storage = editor.textView.textStorage!
         func has(_ key: NSAttributedString.Key, _ index: Int) -> Bool { storage.attribute(key, at: index, effectiveRange: nil) != nil }
         #expect(has(.backgroundColor, 1) && has(.underlineStyle, 8))
         editor.textView.insertText("", replacementRange: NSRange(location: 0, length: 1)) // opens the code span
         editor.textView.insertText("", replacementRange: NSRange(location: 6, length: 1)) // and the link
-        try await Task.sleep(for: .milliseconds(500))
+        try await wait { !has(.backgroundColor, 1) && !has(.underlineStyle, 7) }
         #expect(!has(.backgroundColor, 1) && !has(.underlineStyle, 7))
     }
 
